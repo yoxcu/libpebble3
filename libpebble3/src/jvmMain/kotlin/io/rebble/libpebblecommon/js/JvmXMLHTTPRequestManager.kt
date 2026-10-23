@@ -4,15 +4,21 @@ import co.touchlab.kermit.Logger
 import io.rebble.libpebblecommon.metadata.pbw.appinfo.PbwAppInfo
 import io.rebble.libpebblecommon.permissions.NetworkAccess
 import io.rebble.libpebblecommon.plugin.PluginNetworkVerdict
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -21,6 +27,10 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 class JvmXMLHTTPRequestManager(
     private val scope: CoroutineScope,
@@ -46,6 +56,7 @@ class JvmXMLHTTPRequestManager(
 
     private val httpClient: HttpClient = HttpClient.newBuilder()
         .followRedirects(HttpClient.Redirect.NORMAL)
+        .connectTimeout(CONNECT_TIMEOUT.toJavaDuration())
         .build()
 
     fun getXHRInstanceID(): Int {
@@ -68,11 +79,14 @@ class JvmXMLHTTPRequestManager(
         pending[instanceId]?.headers?.set(header, value)
     }
 
-    fun send(instanceId: Int, responseType: String, body: String?) {
+    /** [timeoutMs] is the app's `xhr.timeout`: the whole request's deadline when > 0, else [DEFAULT_TIMEOUT]. */
+    fun send(instanceId: Int, responseType: String, body: String?, timeoutMs: Double) {
         val opened = pending[instanceId] ?: return
         // Snapshot: a reuse's setRequestHeader() must not touch this request's headers mid-flight.
         val state = opened.copy(headers = opened.headers.toMutableMap())
-        val job = scope.launch(Dispatchers.IO) {
+        val timeout = if (timeoutMs > 0) timeoutMs.milliseconds else DEFAULT_TIMEOUT
+        // Started once it is in [jobs], so a request that ends at once still finds its own entry to remove.
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 // As upstream's manager: without waiting for an answer, so a first request to an
                 // unapproved host fails and leaves a request for the user. A no-op (http/https/ws/wss
@@ -96,7 +110,18 @@ class JvmXMLHTTPRequestManager(
                 // accept compression (Brightsky's /radar answers 400).
                 builder.setHeader("Accept-Encoding", "gzip")
 
-                val response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray())
+                // Interruptible, so abort() and the session's end (its scope cancelled) stop a request that
+                // blocks on a dead link and close its connection, and the deadline covers the body too
+                // (HttpRequest.timeout() ends at the response headers).
+                val request = builder.build()
+                val response = withTimeoutOrNull(timeout) {
+                    runInterruptible { httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray()) }
+                }
+                if (response == null) {
+                    logger.w { "XHR $instanceId to ${hostOf(state.url)} timed out after ${timeout.inWholeMilliseconds} ms" }
+                    dispatchFailure(instanceId, "timeout")
+                    return@launch
+                }
                 val bytes = if (response.headers().firstValue("Content-Encoding").orElse("").equals("gzip", ignoreCase = true))
                     GZIPInputStream(response.body().inputStream()).use { it.readBytes() }
                 else
@@ -125,24 +150,39 @@ class JvmXMLHTTPRequestManager(
                         xhr._dispatchEvent('loadend',{});
                     })();""")
                 }
+            } catch (e: CancellationException) {
+                throw e // aborted: abort() reports it
+            } catch (e: IOException) {
+                // The network (offline, refused, reset, connect timeout): one line, and only the host, as
+                // the query often carries a location or an API key. The stack (cause chain: TLS, proxy) is DEBUG.
+                logger.w { "XHR $instanceId to ${hostOf(state.url)} failed: ${e::class.simpleName}: ${e.message}" }
+                logger.d(e) { "XHR $instanceId failed" }
+                dispatchError(instanceId)
             } catch (e: Exception) {
                 logger.e(e) { "XHR failed for $instanceId: ${state.url}" }
                 dispatchError(instanceId)
             } finally {
-                jobs.remove(instanceId)
+                // Only this request's entry: after an abort the app may already have sent the next one.
+                jobs.remove(instanceId, coroutineContext.job)
             }
         }
         jobs[instanceId] = job
+        job.start()
     }
 
-    private suspend fun dispatchError(instanceId: Int) = withContext(jsThread) {
+    private suspend fun dispatchError(instanceId: Int) = dispatchFailure(instanceId, "error")
+
+    /** Ends a request without a response: [type] (`error` or `timeout`), then `loadend`. */
+    private suspend fun dispatchFailure(instanceId: Int, type: String) = withContext(jsThread) {
         evalFn("""(function(){
             var xhr=XMLHttpRequest._instances.get($instanceId);
             if(!xhr)return;
-            xhr._dispatchEvent('error',{type:'error'});
+            xhr._dispatchEvent('$type',{type:'$type'});
             xhr._dispatchEvent('loadend',{});
         })();""")
     }
+
+    private fun hostOf(url: String): String = runCatching { URI(url).host }.getOrNull() ?: "?"
 
     fun abort(instanceId: Int) {
         jobs.remove(instanceId)?.cancel()
@@ -155,9 +195,22 @@ class JvmXMLHTTPRequestManager(
         }
     }
 
-    fun cancelAll() {
+    /**
+     * Ends the session's requests and its client, from [GraalJsRunner.stop]. A JDK HttpClient's selector thread
+     * wakes every 3 s while idle and would outlive the session until GC. A request after this fails at once
+     * (IOException: closed), in an `error` event.
+     */
+    fun close() {
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         pending.clear()
+        httpClient.shutdownNow()
+    }
+
+    private companion object {
+        val CONNECT_TIMEOUT: Duration = 15.seconds
+        /** For an app that sets no `xhr.timeout` (a browser waits forever): a request stalled on a dead
+         *  link still ends, in an event the app handles. */
+        val DEFAULT_TIMEOUT: Duration = 60.seconds
     }
 }

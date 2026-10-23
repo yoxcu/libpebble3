@@ -16,6 +16,7 @@ function XMLHttpRequest() {
     this.onprogress = null;
     this.onreadystatechange = null;
     this.ontimeout = null;
+    this.timeout = 0; // ms for the whole request; 0 = the host's default ceiling
     this._listeners = new Map();
     this._instanceID = _XMLHTTPRequestManager.getXHRInstanceID();
     XMLHttpRequest._instances.set(this._instanceID, this);
@@ -90,7 +91,7 @@ XMLHttpRequest.prototype.send = function(data) {
     if (this.responseType === "blob" || this.responseType === "document") {
         throw new Error("Blob and document response types are not supported.");
     }
-    _XMLHTTPRequestManager.send(this._instanceID, this.responseType, data);
+    _XMLHTTPRequestManager.send(this._instanceID, this.responseType, data, Number(this.timeout) || 0);
 };
 
 XMLHttpRequest.prototype.abort = function() {

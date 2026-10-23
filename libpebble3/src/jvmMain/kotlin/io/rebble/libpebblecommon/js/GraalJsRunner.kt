@@ -67,6 +67,8 @@ class GraalJsRunner(
     private val jsScope = scope + jsThread
 
     @Volatile private var jsContext: GraalContext? = null
+    /** Kept to close its HttpClient in [stop]. */
+    @Volatile private var xhrManager: JvmXMLHTTPRequestManager? = null
     private val logger = Logger.withTag("GraalJsRunner-${appInfo.longName}")
 
     private val evalFn: (String) -> Unit = { js ->
@@ -86,6 +88,7 @@ class GraalJsRunner(
 
             val bindings = ctx.getBindings("js")
             val xhrManager = JvmXMLHTTPRequestManager(jsScope, jsThread, evalFn, appInfo, networkAccess)
+            this@GraalJsRunner.xhrManager = xhrManager
             val timeoutManager = JvmJSTimeout(jsScope, jsThread, evalFn)
             val pkjsIface = JvmPKJSInterface(this@GraalJsRunner, device, libPebble, jsTokenUtil)
             val privatePkjsIface = JvmPrivatePKJSInterface(
@@ -235,7 +238,9 @@ class GraalJsRunner(
             } catch (e: Exception) {
                 logger.e(e) { "Error closing Graal context" }
             } finally {
-                // Always, even if closing failed: the non-daemon JS thread must not outlive the app.
+                // Always, even if closing failed: the non-daemon JS thread must not outlive the app, nor the
+                // XHR client's selector thread (a wakeup every 3 s) the session.
+                xhrManager?.close()
                 jsThread.close()
                 jsExecutor.shutdown()
             }

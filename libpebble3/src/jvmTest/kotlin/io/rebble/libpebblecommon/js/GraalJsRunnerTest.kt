@@ -24,10 +24,13 @@ import io.rebble.libpebblecommon.permissions.InstalledApps
 import io.rebble.libpebblecommon.permissions.PermissionSubject
 import io.rebble.libpebblecommon.permissions.PluginDefinedPermission
 import io.rebble.libpebblecommon.permissions.RunningApps
+import io.rebble.libpebblecommon.plugin.PluginNetworkVerdict
 import io.rebble.libpebblecommon.plugin.PluginRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -49,10 +52,16 @@ import java.io.ByteArrayOutputStream
 import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
 import kotlin.io.path.writeText
+import kotlin.concurrent.thread
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -103,7 +112,7 @@ class GraalJsRunnerTest {
         tempDir.toFile().deleteRecursively()
     }
 
-    private fun runner(appJs: String, legacy: Boolean = true): GraalJsRunner {
+    private fun runner(appJs: String, legacy: Boolean = true, scope: CoroutineScope = this.scope): GraalJsRunner {
         val uuid = Uuid.random()
         val permissions = testPermissions(watchConfig, legacy)
         val jsFile = tempDir.resolve("$uuid.js").apply { writeText(appJs) }
@@ -209,7 +218,7 @@ class GraalJsRunnerTest {
     @Test
     fun xhrCanBeReused() = runBlocking<Unit> {
         val requests = CopyOnWriteArrayList<String>()
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+        val server = HttpServer.create(InetSocketAddress(LOOPBACK_V4, 0), 0).apply {
             createContext("/") { exchange ->
                 requests += "${exchange.requestURI.path} ${exchange.requestHeaders.getFirst("X-Test")}"
                 val body = "reply ${requests.size}".toByteArray()
@@ -249,7 +258,7 @@ class GraalJsRunnerTest {
 
     @Test
     fun xhrAcceptsAndDecodesGzip() = runBlocking<Unit> {
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+        val server = HttpServer.create(InetSocketAddress(LOOPBACK_V4, 0), 0).apply {
             createContext("/") { exchange ->
                 if (exchange.requestHeaders.getFirst("Accept-Encoding")?.contains("gzip") != true) {
                     exchange.sendResponseHeaders(400, -1)
@@ -281,11 +290,68 @@ class GraalJsRunnerTest {
         }
     }
 
+    /** An app that records its XHR's events; [stalled] takes the request and never answers. */
+    private fun stalledXhrApp(stalled: StalledServer, timeoutMs: Int = 0) = """
+        var events = [];
+        var xhr = new XMLHttpRequest();
+        globalThis.xhr = xhr;
+        xhr.timeout = $timeoutMs;
+        ['load', 'error', 'timeout', 'abort'].forEach(function(type) {
+            xhr.addEventListener(type, function() { events.push(type); });
+        });
+        xhr.onloadend = function() { events.push('loadend'); globalThis.outcome = events.join(); };
+        xhr.open('GET', 'http://127.0.0.1:${stalled.port}/stalled?lat=1');
+        xhr.send();
+        """.trimIndent()
+
+    @Test
+    fun xhrTimesOutAtTheAppsTimeout() = runBlocking<Unit> {
+        StalledServer().use { stalled ->
+            val runner = runner(stalledXhrApp(stalled, timeoutMs = 300))
+            val elapsed = measureTime {
+                runner.start()
+                assertEquals("timeout,loadend", runner.awaitJs("globalThis.outcome"))
+            }
+            // The app's 300 ms, not the 60 s default, and the connection goes with it.
+            assertTrue(elapsed < 10.seconds, "took $elapsed")
+            assertTrue(stalled.closed.await(TIMEOUT.inWholeSeconds, TimeUnit.SECONDS), "connection still open")
+        }
+    }
+
+    @Test
+    fun xhrAbortStopsTheRequestInFlight() = runBlocking<Unit> {
+        StalledServer().use { stalled ->
+            val runner = runner(stalledXhrApp(stalled))
+            runner.start()
+            assertTrue(stalled.received.await(TIMEOUT.inWholeSeconds, TimeUnit.SECONDS), "request never arrived")
+            runner.eval("globalThis.xhr.abort()")
+            assertEquals("abort,loadend", runner.awaitJs("globalThis.outcome"))
+            // The blocked send() is interrupted and closes its connection, long before the 60 s default.
+            assertTrue(stalled.closed.await(TIMEOUT.inWholeSeconds, TimeUnit.SECONDS), "connection still open")
+            // A cancelled request ends in abort() alone: no late 'error' from the interrupted send().
+            delay(500)
+            assertEquals("abort,loadend", runner.evalWithResult("events.join()"))
+        }
+    }
+
+    @Test
+    fun xhrEndsWithTheSession() = runBlocking<Unit> {
+        StalledServer().use { stalled ->
+            // As PKJSApp.stop(): the session's scope is cancelled with the app.
+            val session = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default)
+            val runner = runner(stalledXhrApp(stalled), scope = session)
+            runner.start()
+            assertTrue(stalled.received.await(TIMEOUT.inWholeSeconds, TimeUnit.SECONDS), "request never arrived")
+            session.cancel()
+            assertTrue(stalled.closed.await(TIMEOUT.inWholeSeconds, TimeUnit.SECONDS), "connection still open")
+        }
+    }
+
     @Test
     fun xhrObeysTheNetworkPermissionOncePluginsAreEnabled() = runBlocking<Unit> {
         config.value = LibPebbleConfig(watchConfig = WatchConfig(enablePlugins = true))
         val requests = CopyOnWriteArrayList<String>()
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+        val server = HttpServer.create(InetSocketAddress(LOOPBACK_V4, 0), 0).apply {
             createContext("/") { exchange ->
                 requests += exchange.requestURI.path
                 exchange.sendResponseHeaders(200, 2)
@@ -335,6 +401,59 @@ class GraalJsRunnerTest {
     }
 
     @Test
+    fun stopEndsTheXhrClientThread() = runBlocking<Unit> {
+        // A JDK HttpClient's selector thread wakes every 3 s while idle: it must end with the session, not at GC.
+        fun selectorThreads() = Thread.getAllStackTraces().keys
+            .filter { it.isAlive && it.name.startsWith("HttpClient-") && it.name.endsWith("-SelectorManager") }
+            .toSet()
+        val before = selectorThreads()
+        val runner = runner("")
+        runner.start()
+        val session = selectorThreads() - before
+        assertEquals(1, session.size, "the session's selector threads: $session")
+        runners -= runner
+        runner.stop()
+        withTimeout(TIMEOUT) { while (session.any { it.isAlive }) delay(20) }
+    }
+
+    @Test
+    fun closedXhrManagerFailsFast() = runBlocking<Unit> {
+        val requests = CopyOnWriteArrayList<String>()
+        val server = HttpServer.create(InetSocketAddress(LOOPBACK_V4, 0), 0).apply {
+            createContext("/") { exchange ->
+                requests += exchange.requestURI.path
+                exchange.sendResponseHeaders(200, 2)
+                exchange.responseBody.use { it.write("ok".toByteArray()) }
+            }
+            start()
+        }
+        val jsThread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val failed = CountDownLatch(1)
+        try {
+            val manager = JvmXMLHTTPRequestManager(
+                scope, jsThread,
+                evalFn = { js -> if ("_dispatchEvent('error'" in js) failed.countDown() },
+                appInfo = testAppInfo(Uuid.random()),
+                networkAccess = { _, _ -> PluginNetworkVerdict.Allowed },
+            )
+            // As GraalJsRunner.stop() leaves it.
+            manager.close()
+            val id = manager.getXHRInstanceID()
+            manager.open(id, "GET", "http://127.0.0.1:${server.address.port}/after-close", true, "", "")
+            val elapsed = measureTime {
+                manager.send(id, "text", null, 0.0)
+                assertTrue(failed.await(TIMEOUT.inWholeSeconds, TimeUnit.SECONDS), "no error event")
+            }
+            // At once (IOException: closed), not after the 15 s connect timeout or the 60 s default deadline.
+            assertTrue(elapsed < 5.seconds, "took $elapsed")
+            assertEquals(emptyList(), requests.toList())
+        } finally {
+            server.stop(0)
+            jsThread.close()
+        }
+    }
+
+    @Test
     fun sessionsShareTheEngine() = runBlocking<Unit> {
         // A plugin session holds the plugin engine; PKJS must still get one of its own (Truffle
         // refuses a second host-access policy on an engine).
@@ -367,7 +486,40 @@ class GraalJsRunnerTest {
     private companion object {
         // Generous: a GraalJS context in interpreter mode takes a while to warm up on a busy host.
         val TIMEOUT = 20.seconds
+        // The address the requests below name. Not getLoopbackAddress(): that is ::1 under
+        // java.net.preferIPv6Addresses=system, which stoandl's main() sets.
+        val LOOPBACK_V4: InetAddress = InetAddress.getByAddress("localhost", byteArrayOf(127, 0, 0, 1))
     }
+}
+
+/**
+ * Takes one HTTP request and never answers, as a host behind a dead link. [received] opens once the request
+ * headers are in, [closed] once the client drops the connection.
+ */
+internal class StalledServer : AutoCloseable {
+    private val socket = ServerSocket(0, 1, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+    val port: Int get() = socket.localPort
+    val received = CountDownLatch(1)
+    val closed = CountDownLatch(1)
+
+    init {
+        thread(isDaemon = true, name = "StalledServer") {
+            try {
+                socket.accept().use { conn ->
+                    val input = conn.getInputStream()
+                    val head = StringBuilder()
+                    while (!head.endsWith("\r\n\r\n")) head.append(input.read().takeIf { it >= 0 }?.toChar() ?: break)
+                    received.countDown()
+                    try {
+                        while (input.read() >= 0) { }
+                    } catch (_: IOException) { /* reset: closed all the same */ }
+                    closed.countDown()
+                }
+            } catch (_: IOException) { /* closed before a request */ }
+        }
+    }
+
+    override fun close() = socket.close()
 }
 
 /** No watch is ever connected. */
