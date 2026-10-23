@@ -133,10 +133,15 @@ class BlobDB(
     private val operationLock = Mutex()
     private val databasesWhichWillSync = MutableStateFlow(setOf(BlobDatabase.WatchPrefs))
 
-    // Fork (stoandl): dirty records not yet attempted on this connection, per dirty query
-    // ("<db>/insert" or "<db>/delete"), summed into WatchLinkActivity. A host that suspends right after
-    // a push wake uses it to hold its sleep delay lock until a fresh notification has gone out.
+    // Fork (stoandl): records not yet attempted on this connection, per dirty query ("<db>/insert" or
+    // "<db>/delete"), summed into WatchLinkActivity. Notifications count as pending work: a host that
+    // suspends right after a push wake uses it to hold its sleep delay lock until a fresh notification
+    // has gone out. Every other database counts only as backlog (a host that pauses the link on purpose
+    // waits for it; a suspend doesn't), and as pending only for its record in flight, as [bulkSource]
+    // (see [transfer]).
     private val unattempted = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val unattemptedBacklog = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val bulkSource = "blobdb-bulk:$watchIdentifier"
 
     /** Per-query bookkeeping: hashes of the latest dirty list, and those already handed to the watch. */
     private data class QueryProgress(val latest: Set<Int> = emptySet(), val attempted: Set<Int> = emptySet()) {
@@ -149,9 +154,13 @@ class BlobDB(
     private fun dynamicQuery(
         dao: BlobDbDao<BlobDbRecord>,
         insert: Boolean,
+        // Fork (stoandl): whether this query's unattempted records count in [unattempted] (else in
+        // [unattemptedBacklog]).
+        urgent: Boolean,
         // Fork (stoandl): the `onlyInsertAfter` threshold; null = upstream (records created from now on).
         insertOnlyAfter: Instant? = null,
-        collector: suspend (items: List<BlobDbRecord>) -> Unit,
+        // Fork (stoandl): also given whether a record is still in the latest dirty list (see [transfer]).
+        collector: suspend (items: List<BlobDbRecord>, stillDirty: (BlobDbRecord) -> Boolean) -> Unit,
     ) {
         val initialTimestamp = insertOnlyAfter ?: timeProvider.now()
         val queryKey = "${dao.databaseId()}/${if (insert) "insert" else "delete"}"
@@ -159,12 +168,13 @@ class BlobDB(
         // it has been attempted on this connection it must not count as pending, or the host would
         // wait out its whole sleep delay on every suspend.
         val progress = MutableStateFlow(QueryProgress())
+        val counts = if (urgent) unattempted else unattemptedBacklog
         fun publish() {
             // Loop until [progress] did not change under us, so the onEach producer and the collector
             // can't race each other into leaving a stale count behind.
             while (true) {
                 val snapshot = progress.value
-                unattempted.update { it + (queryKey to snapshot.pending) }
+                counts.update { it + (queryKey to snapshot.pending) }
                 if (progress.value == snapshot) break
             }
         }
@@ -202,7 +212,7 @@ class BlobDB(
                 .distinctUntilChanged()
                 .collect { items ->
                     try {
-                        collector(items)
+                        collector(items) { it.recordHashcode in progress.value.latest }
                     } finally {
                         progress.update { it.copy(attempted = it.attempted + items.map { i -> i.recordHashcode }) }
                         publish()
@@ -238,14 +248,21 @@ class BlobDB(
         if (unfaithful || !previouslyConnected) {
             notificationCatchUp.markFreshStart(identifier, timeProvider.now())
         }
-        // Fork (stoandl): publish the unattempted-record count (see [unattempted]); the finally clears
-        // it when the connection scope ends.
+        // Fork (stoandl): publish the unattempted-record counts (see [unattempted]); the finallys clear
+        // them when the connection scope ends.
+        val countSource = "blobdb:$watchIdentifier"
         watchScope.launch {
-            val source = "blobdb:$watchIdentifier"
             try {
-                unattempted.collect { linkActivity.report(source, it.values.sum()) }
+                unattempted.collect { linkActivity.report(countSource, it.values.sum()) }
             } finally {
-                linkActivity.report(source, 0)
+                linkActivity.report(countSource, 0)
+            }
+        }
+        watchScope.launch {
+            try {
+                unattemptedBacklog.collect { linkActivity.reportBacklog(countSource, it.values.sum()) }
+            } finally {
+                linkActivity.reportBacklog(countSource, 0)
             }
         }
         watchScope.launch {
@@ -354,26 +371,65 @@ class BlobDB(
                 dynamicQuery(
                     dao = db,
                     insert = true,
+                    urgent = isNotificationDb,
                     insertOnlyAfter = notificationsAfter.takeIf { isNotificationDb },
-                ) { dirty ->
+                ) { dirty, stillDirty ->
                     if (catchUpBatch && dirty.isNotEmpty()) {
                         logger.i { "Notification catch-up: sending ${dirty.size} unsent notification(s) created after $notificationsAfter" }
                     }
                     catchUpBatch = false
                     dirty.forEach { item ->
-                        operationLock.withLock {
+                        transfer(urgent = isNotificationDb, stillDirty = { stillDirty(item) }) {
                             handleInsert(db, item, params, blobDbVersion)
                         }
                     }
                 }
-                dynamicQuery(dao = db, insert = false) { dirty ->
+                dynamicQuery(dao = db, insert = false, urgent = isNotificationDb) { dirty, stillDirty ->
                     dirty.forEach { item ->
-                        operationLock.withLock {
+                        transfer(urgent = isNotificationDb, stillDirty = { stillDirty(item) }) {
                             handleDelete(db, item)
                         }
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Fork (stoandl): run one insert or delete. A notification goes out at once. Any other record stays
+     * dirty in Room until it is sent, so it waits out a host suspend ([WatchLinkActivity.awaitHostAwake])
+     * before it starts, and holds the suspend only while its request and response run: the watch's
+     * reply must not land on a sleeping host. It waits outside [operationLock], so notifications never
+     * queue behind it.
+     *
+     * The list it comes from was read before any such wait (or before the queue on [operationLock]):
+     * a record that has since changed or gone is skipped ([stillDirty] false), as the conflated fresh
+     * list brings its current version — a held-over pin would otherwise go out once more, then again.
+     */
+    private suspend fun transfer(urgent: Boolean, stillDirty: () -> Boolean, operation: suspend () -> Unit) {
+        if (urgent) {
+            operationLock.withLock { operation() }
+            return
+        }
+        while (true) {
+            linkActivity.awaitHostAwake()
+            val done = operationLock.withLock {
+                // Count first, then check: the host's drain either sees this record or this sees the suspend.
+                linkActivity.report(bulkSource, 1)
+                try {
+                    when {
+                        linkActivity.deferringWork -> false
+                        !stillDirty() -> true
+                        else -> {
+                            operation()
+                            true
+                        }
+                    }
+                } finally {
+                    linkActivity.report(bulkSource, 0)
+                }
+            }
+            if (done) return
         }
     }
 
