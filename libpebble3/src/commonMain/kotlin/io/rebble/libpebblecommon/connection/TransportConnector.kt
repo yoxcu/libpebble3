@@ -179,7 +179,12 @@ class RealPebbleConnector(
         val result = transportConnector.connect(knownWatchProperties, lastError)
         when (result) {
             is PebbleConnectionResult.Failed -> {
-                logger.e("failed to connect: $result")
+                // A NotAnError_* reason is a designed teardown (e.g. disconnect() ending an arming attempt).
+                if (result.reason.name.startsWith("NotAnError_")) {
+                    logger.d("failed to connect: $result")
+                } else {
+                    logger.e("failed to connect: $result")
+                }
                 transportConnector.disconnect()
                 _state.value = Failed(identifier, result.reason)
             }

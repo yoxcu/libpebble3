@@ -11,6 +11,16 @@ import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.invoke.MethodHandle
 import java.lang.invoke.VarHandle
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** An open RFCOMM stream: [BluezRfcommSocket], or a fake in jvmTest. */
+internal interface RfcommLink {
+    /** Blocking read into [buf]; returns bytes read, 0 on EOF, throws on error. */
+    fun read(buf: ByteArray): Int
+    /** Blocking write of all of [bytes]. */
+    fun write(bytes: ByteArray)
+    fun close()
+}
 
 /**
  * A Bluetooth Classic RFCOMM client socket on Linux, via libc/AF_BLUETOOTH (JVM has no native BT
@@ -39,9 +49,8 @@ internal class BluezRfcommSocket private constructor(
      * different coroutine/thread than the blocking read/write pumps.
      */
     private val arena: Arena,
-) {
-    /** Blocking read into [buf]; returns bytes read, 0 on EOF, throws on error. */
-    fun read(buf: ByteArray): Int {
+) : RfcommLink {
+    override fun read(buf: ByteArray): Int {
         // Per-call confined arena: the off-heap buffer + errno segment are freed deterministically when
         // this call returns (a single fd-lifetime arena would accumulate one segment per read forever),
         // and there is no segment to outlive a concurrent close().
@@ -55,8 +64,7 @@ internal class BluezRfcommSocket private constructor(
         }
     }
 
-    /** Blocking write of all of [bytes]. */
-    fun write(bytes: ByteArray) {
+    override fun write(bytes: ByteArray) {
         Arena.ofConfined().use { call ->
             val native = call.allocate(bytes.size.toLong())
             MemorySegment.copy(bytes, 0, native, JAVA_BYTE, 0L, bytes.size)
@@ -72,7 +80,11 @@ internal class BluezRfcommSocket private constructor(
         }
     }
 
-    fun close() {
+    private val closed = AtomicBoolean(false)
+
+    // Idempotent: a second close(fd) could close whatever reused that fd number.
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
         // close(fd) FIRST: it unblocks any read/write blocked in the kernel (they then see the error and
         // exit their per-call confined arena), so arena.close() can't race an in-flight downcall.
         try { CLOSE.invokeExact(fd) as Int } catch (_: Throwable) {}

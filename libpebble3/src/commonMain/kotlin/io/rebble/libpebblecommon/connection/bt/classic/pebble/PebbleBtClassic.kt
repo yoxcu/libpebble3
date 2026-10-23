@@ -14,6 +14,7 @@ class PebbleBtClassic(
         return when (result) {
             ClassicConnectionResult.Success -> PebbleConnectionResult.Success(null)
             ClassicConnectionResult.Failure -> PebbleConnectionResult.Failed(ConnectionFailureReason.ClassicConnectionFailed)
+            ClassicConnectionResult.Disconnected -> PebbleConnectionResult.Failed(ConnectionFailureReason.NotAnError_DisconnectRequested)
         }
     }
 
@@ -27,6 +28,8 @@ class PebbleBtClassic(
 enum class ClassicConnectionResult {
     Success,
     Failure,
+    /** disconnect() was requested before the link came up: a designed teardown, not a failure. */
+    Disconnected,
 }
 
 interface BtClassicConnector {
