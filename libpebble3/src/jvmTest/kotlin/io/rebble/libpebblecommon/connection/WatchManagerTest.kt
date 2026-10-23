@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -64,8 +65,12 @@ class WatchManagerTest {
     // Watches present in the DB at WatchManager construction. Set before create().
     private var seededKnownWatches: List<KnownWatchItem> = emptyList()
 
+    // Fork (stoandl): the last row written per watch.
+    private val persisted = MutableStateFlow<Map<String, KnownWatchItem>>(emptyMap())
+
     private val knownWatchDao = object : KnownWatchDao {
         override suspend fun insertOrUpdate(watch: KnownWatchItem) {
+            persisted.update { it + (watch.transportIdentifier to watch) }
         }
 
         override suspend fun knownWatches(): List<KnownWatchItem> {
@@ -399,6 +404,21 @@ class WatchManagerTest {
         assertEquals(held, totalConnections)
         hold.close()
         watchManager.watches.first { totalConnections > held }
+    }
+
+    /** Fork (stoandl): switching watches by hand (`stoandl watch connect B` while A holds the goal) leaves B
+     *  the only watch with the goal, in the database too, so a restart reconnects B alone. */
+    @Test
+    fun requestConnectionMovesThePersistedGoal() = runTest(timeout = 5.seconds) {
+        val a = seededWatch(lastConnected = MillisecondInstant(Instant.fromEpochMilliseconds(2_000)))
+        val b = a.copy(transportIdentifier = "addr2", name = "other", connectGoal = false,
+            lastConnected = MillisecondInstant(Instant.fromEpochMilliseconds(1_000)))
+        seededKnownWatches = listOf(a, b)
+        val watchManager = create(backgroundScope)
+        watchManager.init()
+        watchManager.requestConnection("addr2".asPebbleBleIdentifier())
+        val rows = persisted.first { it["addr"]?.connectGoal == false && it["addr2"]?.connectGoal == true }
+        assertEquals(listOf("addr2"), rows.values.filter { it.connectGoal }.map { it.transportIdentifier })
     }
 
     @Test
