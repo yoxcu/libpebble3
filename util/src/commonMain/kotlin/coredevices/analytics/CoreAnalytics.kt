@@ -9,6 +9,7 @@ import coredevices.util.emailOrNull
 import dev.gitlive.firebase.Firebase
 import dev.gitlive.firebase.auth.auth
 import io.rebble.libpebblecommon.metadata.WatchHardwarePlatform
+import io.rebble.libpebblecommon.plugin.PluginHeartbeatCounters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,20 +39,16 @@ private const val KEY_RING_LIFETIME_COLLECTION_COUNT_SERIAL = "coreanalytics_rin
 private const val KEY_RING_BATTERY_VOLTAGE = "coreanalytics_ring_battery_voltage"
 private const val KEY_HEARTBEAT_COUNTER_PREFIX = "coreanalytics_counter_"
 private const val KEY_HEARTBEAT_COUNTER_START_TIMESTAMP = "coreanalytics_counter_start_timestamp"
+private const val KEY_LAST_HEARTBEAT_TIMESTAMP = "coreanalytics_last_heartbeat_timestamp"
 
-const val HEARTBEAT_COUNTER_PLUGIN_INVOCATIONS = "plugin.invocation_count"
-const val HEARTBEAT_COUNTER_PLUGIN_OBSERVATIONS = "plugin.observation_count"
-
-/** Counters reset on every heartbeat; each is always reported, as 0 if untouched. */
-val HEARTBEAT_COUNTERS = listOf(
-    HEARTBEAT_COUNTER_PLUGIN_INVOCATIONS,
-    HEARTBEAT_COUNTER_PLUGIN_OBSERVATIONS,
-)
+/** Counters reset on every heartbeat; these are always reported, as 0 if untouched, and any other counter when it was. */
+val HEARTBEAT_COUNTERS = PluginHeartbeatCounters.all
 
 class RealCoreAnalytics(
     private val analyticsBackend: AnalyticsBackend,
     private val heartbeatStateDao: HeartbeatStateDao,
     private val clock: Clock,
+    private val metricsSources: () -> List<HeartbeatMetricsSource> = { emptyList() },
 ) : CoreAnalytics {
     private val logger = Logger.withTag("RealCoreAnalytics")
     // We can't see libpebble from util right now, so it has to be this way around
@@ -74,6 +71,17 @@ class RealCoreAnalytics(
         if (duration < 22.hours) {
             logger.d { "Not processing heartbeat; duration is only $duration" }
             return
+        }
+        val now = clock.now()
+        val since = withContext(Dispatchers.IO) { cache.getLong(KEY_LAST_HEARTBEAT_TIMESTAMP, -1L) }
+            .takeIf { it != -1L }?.let { Instant.fromEpochMilliseconds(it) } ?: (now - duration)
+        val sourceMetrics = metricsSources().flatMap { source ->
+            try {
+                source.heartbeatMetrics(since, now)
+            } catch (e: Exception) {
+                logger.w(e) { "Heartbeat metrics source failed: $source" }
+                emptyList()
+            }
         }
         val heartbeatMetrics = processHeartbeatStates() +
                 HeartbeatMetric("heartbeat_duration_ms", duration.inWholeMilliseconds) +
@@ -103,14 +111,15 @@ class RealCoreAnalytics(
                         cache.getInt(KEY_RING_BATTERY_VOLTAGE, -1)
                     }
                 ) +
-                HEARTBEAT_COUNTERS.map { name ->
+                heartbeatCounterNames().map { name ->
                     HeartbeatMetric(
                         name,
                         withContext(Dispatchers.IO) {
                             cache.getInt(KEY_HEARTBEAT_COUNTER_PREFIX + name, 0)
                         }
                     )
-                }
+                } +
+                sourceMetrics
         logger.d { "processHeartbeat: $heartbeatMetrics" }
         withContext(Dispatchers.IO) {
             cache.remove(KEY_RING_TRANSFER_DURATION_TOTAL_MS)
@@ -119,7 +128,8 @@ class RealCoreAnalytics(
             cache.remove(KEY_RING_LIFETIME_COLLECTION_COUNT_SERIAL)
             cache.remove(KEY_RING_BATTERY_VOLTAGE)
             cache.remove(KEY_HEARTBEAT_COUNTER_START_TIMESTAMP)
-            HEARTBEAT_COUNTERS.forEach { cache.remove(KEY_HEARTBEAT_COUNTER_PREFIX + it) }
+            heartbeatCounterNames().forEach { cache.remove(KEY_HEARTBEAT_COUNTER_PREFIX + it) }
+            cache[KEY_LAST_HEARTBEAT_TIMESTAMP] = now.toEpochMilliseconds()
         }
         logEvent("heartbeat", heartbeatMetrics.associate { it.name to it.value })
     }
@@ -162,6 +172,11 @@ class RealCoreAnalytics(
         val key = KEY_HEARTBEAT_COUNTER_PREFIX + name
         cache[key] = cache.getInt(key, 0) + 1
     }
+
+    private fun heartbeatCounterNames(): Set<String> = HEARTBEAT_COUNTERS.toSet() +
+        cache.keys
+            .filter { it.startsWith(KEY_HEARTBEAT_COUNTER_PREFIX) && it != KEY_HEARTBEAT_COUNTER_START_TIMESTAMP }
+            .map { it.removePrefix(KEY_HEARTBEAT_COUNTER_PREFIX) }
 
     private suspend fun heartbeatDuration(): Duration {
         val cachedTimestamps = withContext(Dispatchers.IO) {

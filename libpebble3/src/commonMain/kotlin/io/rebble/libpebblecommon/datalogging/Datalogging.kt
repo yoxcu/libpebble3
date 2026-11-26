@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlin.uuid.Uuid
 
-class Datalogging(
+internal class Datalogging(
     private val webServices: WebServices,
     private val healthDataProcessor: HealthDataProcessor,
 ) {
@@ -135,7 +135,7 @@ class Datalogging(
     }
 }
 
-class MemfaultChunk : StructMappable() {
+internal class MemfaultChunk : StructMappable() {
     val chunkSize: SUInt = SUInt(m, 0u, Endian.Little)
     val bytes: SBytes = SBytes(m).apply { linkWithSize(chunkSize) }
 }
@@ -144,7 +144,7 @@ class MemfaultChunk : StructMappable() {
  * A data logging event of a third-party watchapp. [uuid], [tag] and [timestamp] identify the
  * session; all items of a session are [itemSize] bytes.
  */
-sealed interface ThirdPartyDatalogEvent {
+internal sealed interface ThirdPartyDatalogEvent {
     val uuid: Uuid
     val tag: UInt
     val timestamp: UInt
@@ -161,7 +161,9 @@ sealed interface ThirdPartyDatalogEvent {
         override val timestamp: UInt,
         override val itemSize: UShort,
         override val watchSerial: String,
-        val itemType: DataItemType,
+        // stoandl: the session's item type (fae14fc9); the default is what upstream's Batch implies, so its
+        // callers (androidHostTest DatalogDeliveryTest) build one unchanged.
+        val itemType: DataItemType = DataItemType.ByteArray,
         val itemsLeft: UInt,
         val data: ByteArray,
     ) : ThirdPartyDatalogEvent

@@ -22,14 +22,23 @@ import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
 import platform.UIKit.navigationItem
 import platform.WebKit.WKNavigation
+import platform.WebKit.WKNavigationAction
 import platform.WebKit.WKNavigationDelegateProtocol
+import platform.WebKit.WKUIDelegateProtocol
 import platform.WebKit.WKWebView
 import platform.WebKit.WKWebViewConfiguration
 import platform.WebKit.WKWebsiteDataStore
+import platform.WebKit.WKWindowFeatures
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import kotlin.coroutines.resume
+import coreapp.pebble.generated.resources.Res
+import coreapp.pebble.generated.resources.web_sign_in_title
+import coreapp.util.generated.resources.Res as UtilRes
+import coreapp.util.generated.resources.back
+import coreapp.util.generated.resources.cancel
+import org.jetbrains.compose.resources.getString
 
 // The sign-in WebView gets its own non-persistent data store, which is always available.
 internal actual fun webSignInSupported(): Boolean = true
@@ -39,13 +48,20 @@ internal actual suspend fun performWebSignIn(
     uiContext: PlatformUiContext,
     request: WebSignInRequest,
 ): Map<String, String>? = mutex.withLock {
-    withContext(Dispatchers.Main) { capture(uiContext, request) }
+    val labels = WebSignInLabels(
+        title = getString(Res.string.web_sign_in_title, request.domain),
+        cancel = getString(UtilRes.string.cancel),
+        back = getString(UtilRes.string.back),
+    )
+    withContext(Dispatchers.Main) { capture(uiContext, request, labels) }
 }
 
 private val mutex = Mutex()
 
+private class WebSignInLabels(val title: String, val cancel: String, val back: String)
+
 @OptIn(ExperimentalForeignApi::class)
-private suspend fun capture(uiContext: PlatformUiContext, request: WebSignInRequest): Map<String, String>? =
+private suspend fun capture(uiContext: PlatformUiContext, request: WebSignInRequest, labels: WebSignInLabels): Map<String, String>? =
     suspendCancellableCoroutine { continuation ->
         var completed = false
         lateinit var navigationController: UINavigationController
@@ -55,6 +71,8 @@ private suspend fun capture(uiContext: PlatformUiContext, request: WebSignInRequ
             websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore()
         }
         val webView = WKWebView(frame = CGRectZero.readValue(), configuration = configuration)
+        val pages = mutableListOf(webView)
+        var uiDelegate: WKUIDelegateProtocol? = null
         var delegate: WKNavigationDelegateProtocol? = null
         var pollTimer: NSTimer? = null
 
@@ -63,8 +81,13 @@ private suspend fun capture(uiContext: PlatformUiContext, request: WebSignInRequ
             completed = true
             pollTimer?.invalidate()
             pollTimer = null
-            webView.stopLoading()
-            webView.navigationDelegate = null
+            pages.forEach {
+                it.stopLoading()
+                it.navigationDelegate = null
+                it.UIDelegate = null
+            }
+            pages.clear()
+            uiDelegate = null
             delegate = null
             navigationController.dismissViewControllerAnimated(true, completion = null)
             if (continuation.isActive) continuation.resume(value)
@@ -92,12 +115,12 @@ private suspend fun capture(uiContext: PlatformUiContext, request: WebSignInRequ
 
         val content = UIViewController(nibName = null, bundle = null).apply {
             view = webView
-            title = "Sign in to ${request.domain}"
+            title = labels.title
             // Set on the VC's own navigationItem, not navigationBar.topItem, which is nil until
             // the bar lays out — a full-screen modal with no Cancel would trap the user.
             navigationItem.leftBarButtonItem = UIBarButtonItem(
                 primaryAction = UIAction.actionWithTitle(
-                    title = "Cancel",
+                    title = labels.cancel,
                     image = null,
                     identifier = null,
                     handler = { finish(null) },
@@ -106,7 +129,56 @@ private suspend fun capture(uiContext: PlatformUiContext, request: WebSignInRequ
         }
         navigationController = UINavigationController(rootViewController = content).apply {
             modalPresentationStyle = UIModalPresentationFullScreen
+            interactivePopGestureRecognizer?.enabled = false
         }
+        fun closePopup(popup: WKWebView) {
+            // The app-created root stays open until cookie capture or explicit cancellation.
+            if (popup == webView || !pages.remove(popup)) return
+            popup.stopLoading()
+            popup.navigationDelegate = null
+            popup.UIDelegate = null
+            navigationController.setViewControllers(
+                navigationController.viewControllers.filter { (it as UIViewController).view != popup },
+                animated = false,
+            )
+        }
+
+        uiDelegate = object : NSObject(), WKUIDelegateProtocol {
+            override fun webView(
+                webView: WKWebView,
+                createWebViewWithConfiguration: WKWebViewConfiguration,
+                forNavigationAction: WKNavigationAction,
+                windowFeatures: WKWindowFeatures,
+            ): WKWebView? {
+                if (completed) return null
+                val popup = WKWebView(frame = CGRectZero.readValue(), configuration = createWebViewWithConfiguration)
+                popup.UIDelegate = this
+                popup.navigationDelegate = delegate
+                pages.add(popup)
+                val popupContent = UIViewController(nibName = null, bundle = null).apply {
+                    view = popup
+                    title = labels.title
+                    navigationItem.leftBarButtonItem = UIBarButtonItem(
+                        primaryAction = UIAction.actionWithTitle(
+                            title = labels.back, image = null, identifier = null,
+                            handler = { closePopup(popup) },
+                        ),
+                    )
+                    navigationItem.rightBarButtonItem = UIBarButtonItem(
+                        primaryAction = UIAction.actionWithTitle(
+                            title = labels.cancel, image = null, identifier = null,
+                            handler = { finish(null) },
+                        ),
+                    )
+                }
+                navigationController.pushViewController(popupContent, animated = false)
+                // WKUIDelegate: WebKit loads the request in the returned web view.
+                return popup
+            }
+
+            override fun webViewDidClose(webView: WKWebView) = closePopup(webView)
+        }
+        webView.UIDelegate = uiDelegate
         pollTimer = NSTimer.scheduledTimerWithTimeInterval(interval = POLL_INTERVAL_SECONDS, repeats = true) { check() }
         continuation.invokeOnCancellation {
             dispatch_async(dispatch_get_main_queue()) { finish(null) }

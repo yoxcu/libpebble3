@@ -1,9 +1,13 @@
 package io.rebble.libpebblecommon.di
 
-import androidx.compose.ui.graphics.ImageBitmap
+import io.rebble.libpebblecommon.calendar.PlatformCalendarActionHandler
+import io.rebble.libpebblecommon.calendar.SystemCalendar
 import io.rebble.libpebblecommon.calls.Call
 import io.rebble.libpebblecommon.calls.LegacyPhoneReceiver
-import io.rebble.libpebblecommon.calendar.PlatformCalendarActionHandler
+import io.rebble.libpebblecommon.calls.SystemCallFilter
+import io.rebble.libpebblecommon.calls.SystemCallLog
+import io.rebble.libpebblecommon.connection.AppContext
+import io.rebble.libpebblecommon.connection.NotificationReplies
 import io.rebble.libpebblecommon.connection.OtherPebbleApp
 import io.rebble.libpebblecommon.connection.OtherPebbleApps
 import io.rebble.libpebblecommon.connection.bt.ble.BlePlatformConfig
@@ -11,25 +15,68 @@ import io.rebble.libpebblecommon.connection.bt.classic.pebble.BtClassicConnector
 import io.rebble.libpebblecommon.connection.bt.classic.transport.BluezBtClassicConnector
 import io.rebble.libpebblecommon.connection.bt.classic.transport.BluezClassicScanner
 import io.rebble.libpebblecommon.connection.bt.classic.transport.ClassicScanner
-import org.koin.dsl.bind
+import io.rebble.libpebblecommon.connection.endpointmanager.timeline.PlatformNotificationActionHandler
 import io.rebble.libpebblecommon.contacts.SystemContact
 import io.rebble.libpebblecommon.contacts.SystemContacts
 import io.rebble.libpebblecommon.database.entity.BaseAction
 import io.rebble.libpebblecommon.database.entity.TimelinePin
+import io.rebble.libpebblecommon.host.JvmHost
+import io.rebble.libpebblecommon.image.PebbleBitmap
+import io.rebble.libpebblecommon.imaging.NotificationImageProvider
+import io.rebble.libpebblecommon.music.SystemMusicControl
 import io.rebble.libpebblecommon.notification.NotificationAppsSync
+import io.rebble.libpebblecommon.notification.NotificationListenerConnection
 import io.rebble.libpebblecommon.packets.blobdb.TimelineIcon
+import io.rebble.libpebblecommon.plugin.MusicPlugin
+import io.rebble.libpebblecommon.plugin.PhoneSoundPlayer
+import io.rebble.libpebblecommon.plugin.PlatformPlugins
 import io.rebble.libpebblecommon.services.blobdb.TimelineActionResult
+import io.rebble.libpebblecommon.util.SystemGeolocation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.koin.core.module.Module
+import org.koin.core.module.dsl.singleOf
+import org.koin.core.scope.Scope
+import org.koin.dsl.bind
+import org.koin.dsl.binds
 import org.koin.dsl.module
 
-actual val platformModule: Module = module {
-    // No PhoneCapabilities / PlatformFlags here: what the phone claims to the watch (capability bits, OS
-    // type) is the daemon's to decide, and it binds both unconditionally (stoandl watchClaims). A missing
-    // binding fails fast in KoinGraphTest rather than silently claiming too little.
+/** The host's half of the graph (see [JvmHost]): every binding below that needs host state reads it here. */
+private val Scope.host: JvmHost get() = get<AppContext>().host
+
+internal actual val platformModule: Module = module {
+    // ---- From the host (JvmHost): its state and policy. Each binding has this one owner. ----
+
+    // What the phone claims to the watch in the PhoneAppVersion handshake: capability bits and OS type.
+    single { host.capabilities }
+    single { host.platformFlags }
+    // notification.sync_to_watch: the per-app list and mute states join the BlobDB sync set.
+    single { PlatformConfig(syncNotificationApps = host.syncNotificationApps) }
+
+    single<NotificationListenerConnection> { host.notificationSource() }
+    // One object for watch-side actions and wrist replies, as on Android.
+    single { host.notificationActions() } binds arrayOf(
+        PlatformNotificationActionHandler::class,
+        NotificationReplies::class,
+    )
+    single<SystemMusicControl> { host.music() }
+    single<SystemCalendar> { host.calendar() }
+    single<SystemCallLog> { host.callLog() }
+    single<SystemCallFilter> { host.callFilter() }
+    single<NotificationImageProvider> { host.notificationImages() }
+    single<SystemGeolocation> { host.geolocation() }
+    single { host.phoneBattery() }
+    single { host.phoneNetwork() }
+    // Find-my-phone: the actual plays through JvmHost.phoneSound.
+    singleOf(::PhoneSoundPlayer)
+    // The built-in plugins only this platform offers: Music on top of the host's SystemMusicControl.
+    single { PlatformPlugins(setOf(MusicPlugin(get()))) }
+    // TimeChanged, AudioFrameDecoder and plugin secure storage come from the host too, through their
+    // actuals (createTimeChanged, platformAudioFrameDecoder, pluginSecureStorage): commonMain binds those.
+
+    // ---- OS-level plumbing (BlueZ, nothing host-specific) ----
 
     single {
         BlePlatformConfig(
@@ -65,8 +112,11 @@ actual val platformModule: Module = module {
         scoped { BluezBtClassicConnector(get(), get(), get()) } bind BtClassicConnector::class
     }
 
-    single { PlatformConfig(syncNotificationApps = false) }
+    single<ClassicScanner> { BluezClassicScanner() }
 
+    // ---- Android-only machinery with nothing to do on Linux (not host-owned, never overridden) ----
+
+    // Android re-reads installed apps' labels; desktop notifications name their app themselves.
     single<NotificationAppsSync> {
         object : NotificationAppsSync {
             override fun init() {}
@@ -80,20 +130,7 @@ actual val platformModule: Module = module {
         }
     }
 
-    // NOTE: no JVM no-op SystemMusicControl / SystemCalendar bindings here. The stoandl daemon
-    // overrides both unconditionally (MprisMusicControl / LinuxSystemCalendar), so leaving a silent
-    // no-op would only mask a wiring regression — a missing binding fails fast instead. The same
-    // holds for NotificationListenerConnection, PlatformNotificationActionHandler, SystemCallLog and
-    // SystemGeolocation. See the stoandl fork-nop-ownership convention.
-
-    // No PhoneBatteryMonitor / PhoneNetworkMonitor / PlatformPlugins here: the phone's battery and
-    // radios are the host's to read (stoandl: UPower, NetworkManager/ModemManager) and its built-in
-    // plugin set the host's to choose, and stoandl binds all three unconditionally. A missing one
-    // fails fast (KoinGraphTest) instead of PhoneStatePlugin reporting nothing.
-
-    // No NotificationImageProvider here: the daemon serves notification pictures itself (stoandl
-    // NotificationImageStore) and binds it unconditionally.
-
+    // Android's pre-InCallService phone-state receiver; calls reach libpebble3 through currentCall.
     single<LegacyPhoneReceiver> {
         object : LegacyPhoneReceiver {
             override fun init(currentCall: MutableStateFlow<Call?>) {}
@@ -105,7 +142,7 @@ actual val platformModule: Module = module {
             override fun registerForContactsChanges(): Flow<Unit> = emptyFlow()
             override suspend fun getContacts(): List<SystemContact> = emptyList()
             override fun hasPermission(): Boolean = false
-            override suspend fun getContactImage(lookupKey: String): ImageBitmap? = null
+            override suspend fun getContactImage(lookupKey: String): PebbleBitmap? = null
         }
     }
 
@@ -115,6 +152,4 @@ actual val platformModule: Module = module {
                 MutableStateFlow(emptyList())
         }
     }
-
-    single<ClassicScanner> { BluezClassicScanner() }
 }

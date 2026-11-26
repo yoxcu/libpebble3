@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import co.touchlab.kermit.Logger
+import com.russhwolf.settings.Settings
 import coredevices.pebble.Platform
 import coredevices.pebble.services.AppStoreHomeResult
 import coredevices.pebble.services.LanguagePackRepository
@@ -60,6 +61,7 @@ import coredevices.pebble.ui.CommonAppType
 import coredevices.pebble.ui.LanguageDialog
 import coredevices.pebble.ui.NativeLockerAddUtil
 import coredevices.pebble.ui.NativeWatchfaceMainContent
+import coredevices.pebble.ui.PermissionsIntroContent
 import coredevices.pebble.ui.SettingsIds.EnableActivityInsights
 import coredevices.pebble.ui.SettingsIds.EnableHealthPlatformSync
 import coredevices.pebble.ui.SettingsIds.EnableHealthTracking
@@ -74,6 +76,7 @@ import coredevices.pebble.ui.SettingsIds.HrmEnabled
 import coredevices.pebble.ui.SettingsIds.HrmMeasurementInterval
 import coredevices.pebble.ui.SettingsIds.OfflineSpeechRecognition
 import coredevices.pebble.ui.SettingsItemsState
+import coredevices.pebble.ui.Show
 import coredevices.pebble.ui.SnackbarDisplay
 import coredevices.pebble.ui.WatchOnboardingFinished
 import coredevices.pebble.ui.allCollectionUuids
@@ -82,12 +85,14 @@ import coredevices.pebble.ui.connectedWatch
 import coredevices.pebble.ui.languagePackInstalled
 import coredevices.pebble.ui.launchApp
 import coredevices.pebble.ui.rememberSettingsItemsState
+import coredevices.pebble.ui.setHasSeenPermissionsIntro
 import coredevices.ui.CoreLinearProgressIndicator
 import coredevices.ui.PebbleElevatedButton
 import io.rebble.libpebblecommon.connection.ConnectedPebbleDevice
 import io.rebble.libpebblecommon.connection.ConnectedPebbleDeviceInRecovery
 import io.rebble.libpebblecommon.connection.FirmwareUpdateCheckResult
 import io.rebble.libpebblecommon.connection.LibPebble
+import io.rebble.libpebblecommon.connection.endpointmanager.FirmwareUpdateTrigger
 import io.rebble.libpebblecommon.connection.endpointmanager.FirmwareUpdater
 import io.rebble.libpebblecommon.connection.endpointmanager.LanguagePackInstallState
 import io.rebble.libpebblecommon.connection.endpointmanager.installing
@@ -106,6 +111,32 @@ import theme.onboardingScheme
 import kotlin.time.Duration.Companion.seconds
 import coredevices.pebble.ui.InstallReviewDialog
 import io.rebble.libpebblecommon.permissions.InstallReview
+import coreapp.composeapp.generated.resources.Res
+import coreapp.composeapp.generated.resources.watch_onboarding_add_apps
+import coreapp.composeapp.generated.resources.watch_onboarding_add_failed
+import coreapp.composeapp.generated.resources.watch_onboarding_add_watchfaces
+import coreapp.composeapp.generated.resources.watch_onboarding_app_permissions
+import coreapp.composeapp.generated.resources.watch_onboarding_checking_updates
+import coreapp.composeapp.generated.resources.watch_onboarding_choose_language
+import coreapp.composeapp.generated.resources.watch_onboarding_configure_more
+import coreapp.composeapp.generated.resources.watch_onboarding_configure_watch
+import coreapp.composeapp.generated.resources.watch_onboarding_finished
+import coreapp.composeapp.generated.resources.watch_onboarding_installed_language
+import coreapp.composeapp.generated.resources.watch_onboarding_installing_language
+import coreapp.composeapp.generated.resources.watch_onboarding_language_pack
+import coreapp.composeapp.generated.resources.watch_onboarding_more_apps
+import coreapp.composeapp.generated.resources.watch_onboarding_once_connected
+import coreapp.composeapp.generated.resources.watch_onboarding_skip_setup
+import coreapp.composeapp.generated.resources.watch_onboarding_speech_recognition
+import coreapp.composeapp.generated.resources.watch_onboarding_title
+import coreapp.composeapp.generated.resources.watch_onboarding_updating
+import coreapp.composeapp.generated.resources.watch_onboarding_waiting_connect
+import coreapp.composeapp.generated.resources.watch_onboarding_waiting_restart
+import coreapp.util.generated.resources.Res as UtilRes
+import coreapp.util.generated.resources.add
+import coreapp.util.generated.resources.remove
+import org.jetbrains.compose.resources.getString
+import org.jetbrains.compose.resources.stringResource
 
 private val logger = Logger.withTag("OnboardingScreen")
 
@@ -123,6 +154,7 @@ fun WatchOnboardingScreen(
     var haveUpdatedFirmware by remember { mutableStateOf(false) }
     var haveStartedFwupSinceLastConnection by remember { mutableStateOf(false) }
     val watchOnboardingFinished: WatchOnboardingFinished = koinInject()
+    val appSettings: Settings = koinInject()
     val snackbarDisplay =
         remember { SnackbarDisplay { scope.launch { snackbarHostState.showSnackbar(message = it) } } }
     val settings = rememberSettingsItemsState(
@@ -161,7 +193,7 @@ fun WatchOnboardingScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "Get Started!",
+                        text = stringResource(Res.string.watch_onboarding_title),
                         fontSize = 35.sp,
                     )
 
@@ -170,9 +202,9 @@ fun WatchOnboardingScreen(
                     if (connectedWatch == null) {
                         haveStartedFwupSinceLastConnection = false
                         if (haveUpdatedFirmware) {
-                            SectionText("Waiting for your Pebble to restart..")
+                            SectionText(stringResource(Res.string.watch_onboarding_waiting_restart))
                         } else {
-                            SectionText("Waiting for your Pebble to connect..")
+                            SectionText(stringResource(Res.string.watch_onboarding_waiting_connect))
                         }
 
                         Spacer(modifier = Modifier.height(15.dp))
@@ -181,12 +213,12 @@ fun WatchOnboardingScreen(
                     if (connectedWatch is ConnectedPebbleDeviceInRecovery) {
                         val firmwareUpdateAvailable = connectedWatch.firmwareUpdateAvailable.result
                         if (firmwareUpdateAvailable !is FirmwareUpdateCheckResult.FoundUpdate) {
-                            SectionText("Checking for PebbleOS updates..")
+                            SectionText(stringResource(Res.string.watch_onboarding_checking_updates))
 
                             Spacer(modifier = Modifier.height(15.dp))
 
                             PebbleElevatedButton(
-                                text = "Skip Setup",
+                                text = stringResource(Res.string.watch_onboarding_skip_setup),
                                 onClick = { coreNav.goBack() },
                                 primaryColor = true,
                             )
@@ -198,11 +230,11 @@ fun WatchOnboardingScreen(
                                 logger.d { "Starting firmware update from onboarding screen" }
                                 haveStartedFwupSinceLastConnection = true
                                 haveUpdatedFirmware = true
-                                connectedWatch.updateFirmware(firmwareUpdateAvailable)
+                                connectedWatch.updateFirmware(firmwareUpdateAvailable, FirmwareUpdateTrigger.Ui)
                             }
                         }
 
-                        SectionText("Updating your watch to the latest version of PebbleOS...")
+                        SectionText(stringResource(Res.string.watch_onboarding_updating))
                         Spacer(modifier = Modifier.height(15.dp))
                         val progress = (connectedWatch.firmwareUpdateState as? FirmwareUpdater.FirmwareUpdateStatus.InProgress)?.progress?.collectAsState()
                         if (progress != null) {
@@ -215,12 +247,12 @@ fun WatchOnboardingScreen(
                     }
 
                     if (connectedWatch !is ConnectedPebbleDevice) {
-                        SectionText("Once your Pebble is connected, we'll get it set up")
+                        SectionText(stringResource(Res.string.watch_onboarding_once_connected))
 
                         Spacer(modifier = Modifier.height(15.dp))
 
                         PebbleElevatedButton(
-                            text = "Skip Setup",
+                            text = stringResource(Res.string.watch_onboarding_skip_setup),
                             onClick = { coreNav.goBack() },
                             primaryColor = true,
                         )
@@ -232,8 +264,14 @@ fun WatchOnboardingScreen(
                             return@Scaffold
                         }
 
+                        // Before the apps, since adding one can ask for permissions.
+                        LaunchedEffect(Unit) { appSettings.setHasSeenPermissionsIntro(true) }
+                        SectionText(stringResource(Res.string.watch_onboarding_app_permissions))
+                        Spacer(modifier = Modifier.height(15.dp))
+                        PermissionsIntroContent(settings)
+                        SectionDivider()
                         OnboardingAppCarousel(
-                            header = "Add some Watchfaces",
+                            header = stringResource(Res.string.watch_onboarding_add_watchfaces),
                             storeHome = pebbleStoreHomes[AppType.Watchface],
                             connectedWatch,
                             footerText = null,
@@ -241,10 +279,10 @@ fun WatchOnboardingScreen(
                         )
 
                         OnboardingAppCarousel(
-                            header = "Add some Apps",
+                            header = stringResource(Res.string.watch_onboarding_add_apps),
                             storeHome = pebbleStoreHomes[AppType.Watchapp],
                             connectedWatch,
-                            footerText = "Get more apps from the Pebble App Store!",
+                            footerText = stringResource(Res.string.watch_onboarding_more_apps),
                             snackbarDisplay = snackbarDisplay,
                         )
 
@@ -252,13 +290,13 @@ fun WatchOnboardingScreen(
                         val languagePackInstalled = connectedWatch.languagePackInstalled(languagePackRepository)
                         val installingLanguagePack =
                             connectedWatch.languagePackInstallState.installing()
-                        SectionText("Install a language pack")
+                        SectionText(stringResource(Res.string.watch_onboarding_language_pack))
                         Spacer(modifier = Modifier.height(15.dp))
                         if (installingLanguagePack != null) {
-                            Text("Installing $installingLanguagePack")
+                            Text(stringResource(Res.string.watch_onboarding_installing_language, installingLanguagePack))
                             Spacer(modifier = Modifier.height(15.dp))
                         } else if (languagePackInstalled != null) {
-                            Text("Currently installed: $languagePackInstalled")
+                            Text(stringResource(Res.string.watch_onboarding_installed_language, languagePackInstalled))
                             Spacer(modifier = Modifier.height(15.dp))
                         }
                         val languagePackInstallState = connectedWatch.languagePackInstallState as? LanguagePackInstallState.Installing
@@ -270,7 +308,7 @@ fun WatchOnboardingScreen(
                             )
                         }
                         PebbleElevatedButton(
-                            text = "Choose Language",
+                            text = stringResource(Res.string.watch_onboarding_choose_language),
                             onClick = { showLanguageDialog = true },
                             primaryColor = true,
                             icon = Icons.Outlined.Language,
@@ -288,7 +326,7 @@ fun WatchOnboardingScreen(
 
                         // Support settings sync
                         if (connectedWatch.capabilities.contains(ProtocolCapsFlag.SupportsBlobDbVersion)) {
-                            SectionText("Configure your watch")
+                            SectionText(stringResource(Res.string.watch_onboarding_configure_watch))
                             Spacer(modifier = Modifier.height(15.dp))
 
                             settings.Show(BoolWatchPref.Clock24h.id)
@@ -310,17 +348,17 @@ fun WatchOnboardingScreen(
                         }
 
                         if (connectedWatch.capabilities.contains(ProtocolCapsFlag.SupportsAppDictation)) {
-                            SectionText("Speech Recognition")
+                            SectionText(stringResource(Res.string.watch_onboarding_speech_recognition))
                             Spacer(modifier = Modifier.height(15.dp))
                             settings.Show(OfflineSpeechRecognition)
                             SectionDivider()
                         }
 
-                        Text("Configure more in Settings", textAlign = TextAlign.Center)
+                        Text(stringResource(Res.string.watch_onboarding_configure_more), textAlign = TextAlign.Center)
                         SectionDivider()
 
                         PebbleElevatedButton(
-                            text = "Finished",
+                            text = stringResource(Res.string.watch_onboarding_finished),
                             onClick = {
                                 scope.launch {
                                     watchOnboardingFinished.finished.trySend(Unit)
@@ -373,19 +411,6 @@ fun SectionDivider() {
     )
 }
 
-@Composable
-fun SettingsItemsState?.Show(id: String) {
-    if (this == null) {
-        return
-    }
-    val setting = remember(this) {
-        rawSettingsItems.find { it.id == id }
-    }
-    if (setting == null || !setting.show()) {
-        return
-    }
-    setting.Item()
-}
 
 @Composable
 fun OnboardingAppCarousel(
@@ -455,7 +480,7 @@ fun OnboardingAppCarousel(
                     )
                     if (entry.uuid in allCollectionUuids.orEmpty()) {
                         PebbleElevatedButton(
-                            text = "Remove",
+                            text = stringResource(UtilRes.string.remove),
                             onClick = {
                                 added = false
                                 GlobalScope.launch {
@@ -480,7 +505,7 @@ fun OnboardingAppCarousel(
                                 )
                                 logger.v { "Add to locker from watch onboarding ${commonAppStore.storeApp?.title} result=$addResult" }
                                 if (!addResult) {
-                                    snackbarDisplay.showSnackbar("Failed to add app")
+                                    snackbarDisplay.showSnackbar(getString(Res.string.watch_onboarding_add_failed))
                                     return@launch
                                 }
                                 libPebble.launchApp(
@@ -497,7 +522,7 @@ fun OnboardingAppCarousel(
                             }
                         }
                         PebbleElevatedButton(
-                            text = "Add",
+                            text = stringResource(UtilRes.string.add),
                             onClick = {
                                 added = true
                                 scope.launch {

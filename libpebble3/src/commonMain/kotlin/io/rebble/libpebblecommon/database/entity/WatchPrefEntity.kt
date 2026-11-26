@@ -1,9 +1,9 @@
 package io.rebble.libpebblecommon.database.entity
 
-import androidx.compose.runtime.Immutable
 import co.touchlab.kermit.Logger
 import coredev.BlobDatabase
 import coredev.GenerateRoomEntity
+import io.rebble.libpebblecommon.LibPebbleConfig
 import io.rebble.libpebblecommon.SystemAppIDs.HEALTH_APP_UUID
 import io.rebble.libpebblecommon.SystemAppIDs.QUIET_TIME_TOGGLE_UUID
 import io.rebble.libpebblecommon.SystemAppIDs.TIMELINE_FUTURE_UUID
@@ -15,6 +15,7 @@ import io.rebble.libpebblecommon.database.dao.ValueParams
 import io.rebble.libpebblecommon.database.dao.WatchPreference
 import io.rebble.libpebblecommon.database.entity.QuickLaunchSetting.Companion.toJson
 import io.rebble.libpebblecommon.metadata.WatchType
+import io.rebble.libpebblecommon.packets.ProtocolCapsFlag
 import io.rebble.libpebblecommon.packets.blobdb.TimelineAttribute
 import io.rebble.libpebblecommon.packets.blobdb.TimelineItem.Attribute
 import io.rebble.libpebblecommon.services.FirmwareVersion
@@ -36,6 +37,7 @@ import io.rebble.libpebblecommon.util.Endian
 import io.rebble.libpebblecommon.util.asTimelineColor
 import io.rebble.libpebblecommon.util.toPebbleColor
 import io.rebble.libpebblecommon.util.toProtocolNumber
+import kotlinx.datetime.LocalTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.coroutines.cancellation.CancellationException
@@ -44,7 +46,9 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
-@Immutable
+public fun watchReceivesWatchPrefs(capabilities: Set<ProtocolCapsFlag>, config: LibPebbleConfig): Boolean =
+    ProtocolCapsFlag.SupportsBlobDbVersion in capabilities && config.watchConfig.enableWatchSettingsSync
+
 @GenerateRoomEntity(
     primaryKey = "id",
     databaseId = BlobDatabase.WatchPrefs,
@@ -52,8 +56,9 @@ import kotlin.uuid.Uuid
     windowAfterSecs = -1,
     onlyInsertAfter = false,
     sendDeletions = true,
+    manualSync = false,
 )
-data class WatchPrefItem(
+internal data class WatchPrefItem(
     val id: String,
     val value: String,
     val timestamp: MillisecondInstant,
@@ -163,7 +168,7 @@ data class WatchPrefItem(
     }
 }
 
-enum class WatchPrefType {
+public enum class WatchPrefType {
     TypeString,
     TypeUuid,
     TypeBoolean,
@@ -179,13 +184,13 @@ private val json = Json { ignoreUnknownKeys = true }
 private val NULL_UUID = Uuid.parse("ffffffff-ffff-ffff-ffff-ffffffffffff")
 
 @Serializable
-data class QuickLaunchSetting(
+public data class QuickLaunchSetting(
     val enabled: Boolean,
     val uuid: Uuid?,
 ) {
-    companion object {
-        fun fromJson(str: String): QuickLaunchSetting = json.decodeFromString(str)
-        fun QuickLaunchSetting.toJson() = json.encodeToString(this)
+    public companion object {
+        internal fun fromJson(str: String): QuickLaunchSetting = json.decodeFromString(str)
+        internal fun QuickLaunchSetting.toJson(): String = json.encodeToString(this)
     }
 }
 
@@ -193,7 +198,10 @@ data class QuickLaunchSetting(
  * Fork (stoandl): a firmware Quick Launch action that only some watches have. The firmware registers it
  * only on [watchTypes] boards from [minFirmware] on; a host must not send it to any other watch.
  */
-data class QuickLaunchActionSupport(val minFirmware: WatchPrefMinFirmware, val watchTypes: Set<WatchType>) {
+internal data class QuickLaunchActionSupport(
+    val minFirmware: WatchPrefMinFirmware,
+    val watchTypes: Set<WatchType>,
+) {
     fun isMetBy(watchType: WatchType, firmware: FirmwareVersion): Boolean =
         watchType in watchTypes && minFirmware.isMetBy(firmware)
 
@@ -205,37 +213,47 @@ data class QuickLaunchActionSupport(val minFirmware: WatchPrefMinFirmware, val w
 
         /** What the action [uuid] needs, or null when every watch has it (or it is an app). */
         fun of(uuid: Uuid?): QuickLaunchActionSupport? = uuid?.let { byUuid[it] }
+
+        /** Whether launching [uuid] on this watch reaches the action, not an uninstalled app (true unless [of] lists it). */
+        fun isLaunchableOn(uuid: Uuid, watchType: WatchType, firmware: FirmwareVersion): Boolean =
+            of(uuid)?.isMetBy(watchType, firmware) != false
     }
 }
 
-class QLMappable(
+internal class QLMappable(
     enabled: Boolean = true,
     uuid: Uuid? = null,
 ) : StructMappable() {
-    val enabled = SBoolean(m, enabled)
-    val uuid = SUUID(m, uuid ?: NULL_UUID)
+    val enabled: SBoolean = SBoolean(m, enabled)
+    val uuid: SUUID = SUUID(m, uuid ?: NULL_UUID)
 }
 
 /**
  * A daily window in the watch's local time. A window whose end is before its start runs overnight
  * (e.g. 22:00 to 07:00).
  */
-@Immutable
-data class QuietTimeSchedule(
+@Serializable
+public data class QuietTimeSchedule(
     val fromHour: Int,
     val fromMinute: Int,
     val toHour: Int,
     val toMinute: Int,
 ) {
-    fun fromTime(): String = time(fromHour, fromMinute)
-    fun toTime(): String = time(toHour, toMinute)
-    fun encode(): String = "${fromTime()}-${toTime()}"
+    public fun fromTime(): String = time(fromHour, fromMinute)
+    public fun toTime(): String = time(toHour, toMinute)
+    internal fun encode(): String = "${fromTime()}-${toTime()}"
 
-    companion object {
+    public fun contains(time: LocalTime): Boolean {
+        val from = LocalTime(fromHour, fromMinute)
+        val to = LocalTime(toHour, toMinute)
+        return if (from < to) time >= from && time < to else time >= from || time < to
+    }
+
+    public companion object {
         private fun time(hour: Int, minute: Int): String =
             "${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
 
-        fun parse(value: String): QuietTimeSchedule? {
+        internal fun parse(value: String): QuietTimeSchedule? {
             val times = value.split('-')
             if (times.size != 2) return null
             val (from, to) = times.map { parseTime(it) ?: return null }
@@ -253,7 +271,7 @@ data class QuietTimeSchedule(
 }
 
 /** Fork (stoandl): a PebbleOS release; a `-suffix` build counts as its release. */
-data class WatchPrefMinFirmware(val major: Int, val minor: Int, val patch: Int = 0) {
+internal data class WatchPrefMinFirmware(val major: Int, val minor: Int, val patch: Int = 0) {
     fun isMetBy(firmware: FirmwareVersion): Boolean = when {
         firmware.major != major -> firmware.major > major
         firmware.minor != minor -> firmware.minor > minor
@@ -263,26 +281,26 @@ data class WatchPrefMinFirmware(val major: Int, val minor: Int, val patch: Int =
     override fun toString(): String = if (patch == 0) "$major.$minor" else "$major.$minor.$patch"
 }
 
-sealed interface WatchPref<T> {
-    val id: String
-    val displayName: String
-    val description: String?
-    val type: WatchPrefType
-    val defaultValue: T
-    fun decodeValue(value: String): T
-    fun encodeValue(value: T): String
-    fun castParent(parent: WatchPreference<*>): WatchPreference<T> = parent as WatchPreference<T>
-    val isDebugSetting: Boolean
+/**
+ * Fork (stoandl): the release after v4.47.0 cut from PebbleOS main, the first to whitelist the keys of
+ * 6f2f323b2 (touch, theme, speaker, dark mode, grouping, status bar, insights style, hourly and
+ * disconnect vibes). v4.47.1 to v4.47.3 are maintenance releases off main without them. Re-check when
+ * that release is tagged.
+ */
+private val FW_AFTER_4_47 = WatchPrefMinFirmware(4, 48)
 
-    /**
-     * Fork (stoandl): the oldest PebbleOS whose settings_blob_db whitelist accepts this pref; null = any.
-     * Set for every key added to the whitelist after v4.10.0 (`git show <tag>:…/settings_blob_db.c`);
-     * keys whitelisted during the v4.9.x builds (by v4.9.184) carry none.
-     */
-    val minFirmware: WatchPrefMinFirmware? get() = null
+public sealed interface WatchPref<T> {
+    public val id: String
+    public val displayName: String
+    public val type: WatchPrefType
+    public val defaultValue: T
+    public fun decodeValue(value: String): T
+    public fun encodeValue(value: T): String
+    public fun castParent(parent: WatchPreference<*>): WatchPreference<T> = parent as WatchPreference<T>
+    public val isDebugSetting: Boolean
 
-    companion object {
-        fun enumeratePrefs(): List<WatchPref<*>> = BoolWatchPref.entries
+    public companion object {
+        public fun enumeratePrefs(): List<WatchPref<*>> = BoolWatchPref.entries
             .plus(QuicklaunchWatchPref.entries)
             .plus(EnumWatchPref.entries)
             .plus(ColorWatchPref.entries)
@@ -290,59 +308,78 @@ sealed interface WatchPref<T> {
             .plus(NumberWatchPref.entries)
             .plus(ScheduleWatchPref.entries)
 
-        fun from(id: String): WatchPref<*>? = enumeratePrefs().find { it.id == id }
+        public fun from(id: String): WatchPref<*>? = enumeratePrefs().find { it.id == id }
     }
 }
 
-enum class BoolWatchPref(
+/**
+ * Fork (stoandl): the oldest PebbleOS whose settings_blob_db whitelist accepts this pref; null = any.
+ * Set for every key added to the whitelist after v4.10.0 (`git show <tag>:…/settings_blob_db.c`);
+ * keys whitelisted during the v4.9.x builds (by v4.9.184) carry none. Below it [WatchPrefItem.value]
+ * sends nothing, so the record waits (dirty) for a firmware update instead of being re-sent and
+ * refused on every connect. An extension, not a [WatchPref] member: an interface member can't be
+ * internal, and the fork adds no public API.
+ */
+internal val WatchPref<*>.minFirmware: WatchPrefMinFirmware?
+    get() = when (this) {
+        is BoolWatchPref -> minFirmware
+        is ScheduleWatchPref -> minFirmware
+        is EnumWatchPref -> minFirmware
+        is NumberWatchPref -> minFirmware
+        is RgbColorWatchPref -> minFirmware
+        is ColorWatchPref -> minFirmware
+        is QuicklaunchWatchPref -> null
+    }
+
+public enum class BoolWatchPref(
     override val id: String,
     override val displayName: String,
     override val defaultValue: Boolean,
     override val isDebugSetting: Boolean = false,
-    override val description: String? = null,
-    override val minFirmware: WatchPrefMinFirmware? = null,
+    internal val minFirmware: WatchPrefMinFirmware? = null,
 ) : WatchPref<Boolean> {
-    TimezoneSourceIsManual("timezoneSource", "Timezone configured manually", false, description = "Manually configure a time zone on the watch (instead of automatcially using the time zone of the phone)"),
+    TimezoneSourceIsManual("timezoneSource", "Timezone configured manually", false),
     Clock24h("clock24h", "24h clock", false),
-    StandbyMode("stationaryMode", "Standby Mode", true, description = "Watch will disable bluetooth when not in use (i.e. no movement is detected), to save power"),
-    LeftHandedMode("displayOrientationLeftHanded", "Left-handed Mode", false, description = "Button functions are reversed"),
+    StandbyMode("stationaryMode", "Standby Mode", true),
+    LeftHandedMode("displayOrientationLeftHanded", "Left-handed Mode", false),
     Backlight("lightEnabled", "Backlight", true),
-    AmbientLightSensor("lightAmbientSensorEnabled", "Ambient Light Sensor", true, description = "Only enable backlight when in a dark environment (using light sensor)"),
-    BacklightMotion("lightMotion", "Backlight Motion", true, description = "Turn on backlight by flicking wrist"),
-    TimelineQuickViewEnabled("timelineQuickViewEnabled", "Timeline Quick View", true, description = "Show upcoming events below watchface"),
-    QuietTimeManuallyEnabled("dndManuallyEnabled", "Quiet Time - Manual", false, description = "Notifications are muted (and will stay on-screen without a timeout) when in quiet time"),
-    CalendarAwareQuietTime("dndSmartEnabled", "Quiet Time - Calendar Aware", false, description = "Automatically enable Quiet Time during calendar events"),
-    QuietTimeWeekdayScheduleEnabled("dndWeekdayScheduleEnabled", "Quiet Time - Weekday Schedule", false, description = "Automatically enable Quiet Time during the scheduled hours, Monday to Friday"),
-    QuietTimeWeekendScheduleEnabled("dndWeekendScheduleEnabled", "Quiet Time - Weekend Schedule", false, description = "Automatically enable Quiet Time during the scheduled hours, Saturday and Sunday"),
+    AmbientLightSensor("lightAmbientSensorEnabled", "Ambient Light Sensor", true),
+    BacklightMotion("lightMotion", "Backlight Motion", true),
+    BacklightColorDayNightEnabled("lightColorDayNightEnabled", "Change Backlight Color at Night", false, minFirmware = WatchPrefMinFirmware(4, 42)),
+    TimelineQuickViewEnabled("timelineQuickViewEnabled", "Timeline Quick View", true),
+    QuietTimeManuallyEnabled("dndManuallyEnabled", "Quiet Time - Manual", false),
+    CalendarAwareQuietTime("dndSmartEnabled", "Quiet Time - Calendar Aware", false),
+    QuietTimeWeekdayScheduleEnabled("dndWeekdayScheduleEnabled", "Quiet Time - Weekday Schedule", false),
+    QuietTimeWeekendScheduleEnabled("dndWeekendScheduleEnabled", "Quiet Time - Weekend Schedule", false),
     AlternativeNotificationStyle("notifDesignStyle", "Alternative notification banner Style (B/W watches)", false),
-    NotificationVibeDelay("notifVibeDelay", "Delay Notification Vibration", true, description = "Delay notification vibration until the notification is visible (after animations)"),
-    NotificationBacklight("notifBacklight", "Notifications - Backlight", true, description = "Turn on the backlight when a notification arrives"),
-    MenuScrollWrapAround("menuScrollWrapAround", "Menu Scrolling - Wrap Around", false, description = "Up button will go to the bottom of menus"),
-    QuietTimeMotionBacklight("dndMotionBacklight", "Quiet Time - Motion Backlight", true, description = "Enable motion backlight during Quiet Time"),
-    QuietTimeNotificationBacklight(
-        "dndNotificationBacklight",
-        "Quiet Time - Notification Backlight",
-        true,
-        description = "Turn on the backlight when a notification arrives during Quiet Time. Needs PebbleOS 4.41 or later.",
-        minFirmware = WatchPrefMinFirmware(4, 41),
-    ),
-    QuietTimeAutoDismiss("dndAutoDismiss", "Quiet Time - Auto Dismiss", false, description = "When notifications are shown in Quiet Time, automatically dismiss them instead of leaving them on-screen", minFirmware = WatchPrefMinFirmware(4, 37)),
+    NotificationVibeDelay("notifVibeDelay", "Delay Notification Vibration", true),
+    NotificationBacklight("notifBacklight", "Notifications - Backlight", true),
+    RespectPhoneSilence("notifRespectPhoneSilence", "Respect Phone Do Not Disturb", false, minFirmware = WatchPrefMinFirmware(4, 44)),
+    NotificationDismissalSync("notifDismissalSync", "Sync Notification Dismissals", false, minFirmware = WatchPrefMinFirmware(4, 46)),
+    MenuScrollWrapAround("menuScrollWrapAround", "Menu Scrolling - Wrap Around", false),
+    QuietTimeMotionBacklight("dndMotionBacklight", "Quiet Time - Motion Backlight", true),
+    QuietTimeTouchBacklight("dndTouchBacklight", "Quiet Time - Touch Backlight", true),
+    QuietTimeNotificationBacklight("dndNotificationBacklight", "Quiet Time - Notification Backlight", true, minFirmware = WatchPrefMinFirmware(4, 41)),
+    QuietTimeAutoDismiss("dndAutoDismiss", "Quiet Time - Auto Dismiss", false, minFirmware = WatchPrefMinFirmware(4, 37)),
     MusicShowVolumeControls("musicShowVolumeControls", "Show Volume Controls", true),
     MusicShowProgressBar("musicShowProgressBar", "Show Progress Bar", true),
     MusicShowAlbumArt("musicShowAlbumArt", "Show Album Art", false, minFirmware = WatchPrefMinFirmware(4, 34)),
+    TouchEnabled("touchEnabled", "Touch", true, minFirmware = FW_AFTER_4_47),
+    TouchNavigationMenu("touchNavMenuEnabled", "Touch Navigation", true, minFirmware = FW_AFTER_4_47),
+    SpeakerMuted("speakerMuted", "Mute Speaker", false, minFirmware = FW_AFTER_4_47),
+    QuietTimeMuteSpeaker("dndMuteSpeaker", "Quiet Time - Mute Speaker", false, minFirmware = FW_AFTER_4_47),
     ;
 
-    override val type = WatchPrefType.TypeBoolean
+    override val type: WatchPrefType = WatchPrefType.TypeBoolean
     override fun decodeValue(value: String): Boolean = value == "1"
     override fun encodeValue(value: Boolean): String = if (value) "1" else "0"
 }
 
-enum class QuicklaunchWatchPref(
+public enum class QuicklaunchWatchPref(
     override val id: String,
     override val displayName: String,
     override val defaultValue: QuickLaunchSetting,
     override val isDebugSetting: Boolean = false,
-    override val description: String? = null,
 ) : WatchPref<QuickLaunchSetting> {
     QlUp("qlUp", "Quick Launch: Hold Up", QuickLaunchSetting(false, null)),
     QlDown("qlDown", "Quick Launch: Hold Down", QuickLaunchSetting(false, null)),
@@ -362,7 +399,7 @@ enum class QuicklaunchWatchPref(
     ),
     ;
 
-    override val type = WatchPrefType.TypeQuickLaunch
+    override val type: WatchPrefType = WatchPrefType.TypeQuickLaunch
     override fun decodeValue(value: String): QuickLaunchSetting = try {
         QuickLaunchSetting.fromJson(value)
     } catch (e: Exception) {
@@ -371,12 +408,12 @@ enum class QuicklaunchWatchPref(
     override fun encodeValue(value: QuickLaunchSetting): String = value.toJson()
 }
 
-enum class ScheduleWatchPref(
+public enum class ScheduleWatchPref(
     override val id: String,
     override val displayName: String,
     override val defaultValue: QuietTimeSchedule,
     override val isDebugSetting: Boolean = false,
-    override val description: String? = null,
+    internal val minFirmware: WatchPrefMinFirmware? = null,
 ) : WatchPref<QuietTimeSchedule> {
     QuietTimeWeekdaySchedule(
         "dndWeekdaySchedule",
@@ -388,75 +425,81 @@ enum class ScheduleWatchPref(
         "Quiet Time - Weekend Hours",
         QuietTimeSchedule(0, 0, 6, 0),
     ),
+    DarkModeSchedule(
+        "darkModeSchedule",
+        "Dark Mode - Schedule",
+        QuietTimeSchedule(19, 0, 7, 0),
+        minFirmware = FW_AFTER_4_47,
+    ),
     ;
 
-    override val type = WatchPrefType.TypeSchedule
+    override val type: WatchPrefType = WatchPrefType.TypeSchedule
     override fun decodeValue(value: String): QuietTimeSchedule =
         QuietTimeSchedule.parse(value) ?: defaultValue
 
     override fun encodeValue(value: QuietTimeSchedule): String = value.encode()
 }
 
-sealed interface WatchPrefEnum {
-    val code: UByte
-    val displayName: String
+public sealed interface WatchPrefEnum {
+    public val code: UByte
+    public val displayName: String
 }
 
 /** Matches NumPreferredContentSizes / NotificationContentSizeSystem in PebbleOS. */
-const val CONTENT_SIZE_FOLLOW_SYSTEM_CODE: UByte = 4u
+internal const val CONTENT_SIZE_FOLLOW_SYSTEM_CODE: UByte = 4u
 
-private val CONTENT_SIZE_PREF_IDS = setOf(
-    EnumWatchPref.SystemTextSize.id,
-    EnumWatchPref.NotificationTextSize.id,
-)
-
-fun UByte.applyOffsetForSendToWatch(prefId: String, watchType: WatchType): UByte = when {
-    // Apply offset for obelix/etc so we can keep the same base enum in the app. The "Same as
-    // System" sentinel is never offset.
-    prefId in CONTENT_SIZE_PREF_IDS && this < CONTENT_SIZE_FOLLOW_SYSTEM_CODE ->
-        (this + watchType.textSizeOffset()).toUByte()
+// Apply offset for obelix/etc so we can keep the same base enum in the app.
+internal fun UByte.applyOffsetForSendToWatch(prefId: String, watchType: WatchType): UByte = when (prefId) {
+    EnumWatchPref.SystemTextSize.id -> contentSizeToWatch(watchType)
+    EnumWatchPref.NotificationTextSize.id ->
+        if (this == NotificationContentSize.SameAsSystem.code) this else contentSizeToWatch(watchType)
     else -> this
 }
 
-fun UByte.applyOffsetForReceiveFromWatch(prefId: String, watchType: WatchType): UByte = when {
-    prefId !in CONTENT_SIZE_PREF_IDS -> this
-    this >= CONTENT_SIZE_FOLLOW_SYSTEM_CODE -> this
-    else -> {
-        val adjusted = (this - watchType.textSizeOffset()).toUByte()
-        if (adjusted > ContentSize.Larger.code) {
-            ContentSize.Larger.code
-        } else if (adjusted < ContentSize.Smaller.code) {
-            ContentSize.Smaller.code
-        } else {
-            adjusted
-        }
-    }
+internal fun UByte.applyOffsetForReceiveFromWatch(prefId: String, watchType: WatchType): UByte = when (prefId) {
+    EnumWatchPref.SystemTextSize.id -> contentSizeFromWatch(watchType)
+    EnumWatchPref.NotificationTextSize.id ->
+        if (this == NotificationContentSize.SameAsSystem.code) this else contentSizeFromWatch(watchType)
+    else -> this
 }
+
+private fun UByte.contentSizeToWatch(watchType: WatchType): UByte =
+    (this + watchType.textSizeOffset()).toUByte()
+
+private fun UByte.contentSizeFromWatch(watchType: WatchType): UByte =
+    (this - watchType.textSizeOffset()).toUByte().let {
+        // Clamp so we don't write an invalid enum value, e.g. for a new watch type
+        if (it > ContentSize.Larger.code) ContentSize.Larger.code
+        else if (it < ContentSize.Smaller.code) ContentSize.Smaller.code
+        else it
+    }
 
 // These watch types use a different set of enum values (e.g. 1,2,3 instead of 0,1,2). So that we
 // can use the same enum and map to all watch models, we offset them when writing to/from the watch.
-fun WatchType.textSizeOffset(): UByte = when (this) {
+internal fun WatchType.textSizeOffset(): UByte = when (this) {
     WatchType.EMERY -> 1u
     WatchType.GABBRO -> 1u
     else -> 0u
 }
 
-enum class ContentSize(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+internal enum class ContentSize(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     // Note: obelix (and in future other platforms) offset this enum. See textSizeOffset()
     Smaller(0u, "Smaller"),
     Default(1u, "Default"),
     Larger(2u, "Larger"),
 }
 
-enum class NotificationContentSize(override val code: UByte, override val displayName: String) :
-    WatchPrefEnum {
+// Same sizes as ContentSize (and offset the same way), plus SameAsSystem, the firmware's
+// NotificationContentSizeSystem sentinel (NumPreferredContentSizes) meaning "follow the system
+// Text Size". The sentinel is platform-independent so it is NOT offset. See textSizeOffset().
+internal enum class NotificationContentSize(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Smaller(0u, "Smaller"),
     Default(1u, "Default"),
     Larger(2u, "Larger"),
     SameAsSystem(CONTENT_SIZE_FOLLOW_SYSTEM_CODE, "Same as System"),
 }
 
-enum class AlertMask(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+public enum class AlertMask(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     AllOff(0u, "All Off"),
     PhoneCalls(2u, "Phone Calls"),
     Other(4u, "Other"),
@@ -464,18 +507,18 @@ enum class AlertMask(override val code: UByte, override val displayName: String)
     AllOn(15u, "All On"),
 }
 
-enum class QuietTimeShowNotificationsMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+public enum class QuietTimeShowNotificationsMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Hide(0u, "Hide"),
     Show(1u, "Show"),
 }
 
-enum class LegacyVibeIntensityValue(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+internal enum class LegacyVibeIntensityValue(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Low(0u, "Low"),
     Medium(1u, "Medium"),
     High(2u, "High"),
 }
 
-enum class VibeScore(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+internal enum class VibeScore(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Disabled(1u, "Disabled"),
     StandardShortPulseLow(2u, "Standard - Low"),
     StandardLongPulseLow(3u, "Standard - Low"),
@@ -488,22 +531,64 @@ enum class VibeScore(override val code: UByte, override val displayName: String)
     Mario(12u, "Mario"),
     AlarmsLPM(13u, "ALARMS LPM"),
     Gentle(14u, "Gentle"),
+    DoublePulseMedium(15u, "Double Pulse Medium"),
+    PebbleMorse(16u, "Pebble Morse"),
+    Heartbeat(17u, "Heartbeat"),
+    DoubleTap(18u, "Double Tap"),
+    Wave(19u, "Wave"),
+    Imperial(20u, "Imperial"),
 }
 
-enum class MenuScrollVibeBehaviour(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+private val HOURLY_DISCONNECT_VIBE_SCORES = listOf(
+    VibeScore.Disabled,
+    VibeScore.StandardShortPulseLow,
+    VibeScore.StandardShortPulseHigh,
+    VibeScore.Pulse,
+    VibeScore.NudgeNudge,
+    VibeScore.Jackhammer,
+    VibeScore.Mario,
+    VibeScore.DoublePulseMedium,
+    VibeScore.PebbleMorse,
+    VibeScore.Heartbeat,
+    VibeScore.DoubleTap,
+    VibeScore.Wave,
+    VibeScore.Imperial,
+)
+
+internal enum class MenuScrollVibeBehaviour(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     NoVibe(0u, "No Vibe"),
     VibeOnWrapAround(1u, "Vibe On Wrap Around"),
     VibeOnLocked(2u, "Vibe On Locked"),
 }
 
 /** Wind is labelled separately from distance so the UK (metric, but mph wind) is expressible. */
-enum class WindUnits(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+public enum class WindUnits(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     FromDistance(0u, "Automatic"),
     KmH(1u, "km/h"),
     Mph(2u, "mph"),
+    MetersPerSecond(3u, "m/s"),
+    Knots(4u, "knots"),
+    ;
+
+    public fun resolved(imperialUnits: Boolean): WindUnits = when {
+        this != FromDistance -> this
+        imperialUnits -> Mph
+        else -> KmH
+    }
 }
 
-enum class MotionSensitivityLevel(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+/** Temperature is labelled separately from distance so the UK (Celsius, but miles) is expressible. */
+public enum class TemperatureUnits(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+    FromDistance(0u, "Automatic"),
+    Celsius(1u, "°C"),
+    Fahrenheit(2u, "°F"),
+    ;
+
+    public fun isFahrenheit(imperialUnits: Boolean): Boolean =
+        this == Fahrenheit || (this == FromDistance && imperialUnits)
+}
+
+internal enum class MotionSensitivityLevel(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     VeryLow(10u, "Very Low"),
     Low(25u, "Low"),
     MediumLow(40u, "Medium-Low"),
@@ -515,7 +600,7 @@ enum class MotionSensitivityLevel(override val code: UByte, override val display
 
 // Codes are the percent intensity values the firmware UI exposes; see
 // pebble-firmware:src/fw/apps/system/settings/display.c (s_intensity_values/s_intensity_labels).
-enum class BacklightIntensityLevel(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+internal enum class BacklightIntensityLevel(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Low(10u, "Low"),
     Medium(25u, "Medium"),
     High(50u, "High"),
@@ -523,16 +608,45 @@ enum class BacklightIntensityLevel(override val code: UByte, override val displa
 }
 
 // Matches BacklightTouchWake in pebble-firmware:src/fw/shell/prefs.h.
-enum class BacklightTouchWakeMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+internal enum class BacklightTouchWakeMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     DoubleTap(0u, "Double Tap"),
     Tap(1u, "Tap"),
     Off(2u, "Off"),
 }
 
+// Matches DarkMode in pebble-firmware:src/fw/shell/prefs.h.
+public enum class DarkModeSetting(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+    Off(0u, "Off"),
+    On(1u, "On"),
+    Scheduled(2u, "Schedule"),
+}
+
+// Matches LegacyAppRenderMode in pebble-firmware:src/fw/shell/prefs.h.
+internal enum class LegacyAppRenderMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+    Centered(0u, "Centered"),
+    ScaledNearest(1u, "Scaled (Nearest)"),
+    ScaledBilinear(2u, "Scaled (Bilinear)"),
+}
+
+// Matches NotificationGroupingRange in pebble-firmware:include/pbl/services/notifications/alerts_preferences_private.h.
+internal enum class NotificationGroupingRange(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+    Never(0u, "Never"),
+    OneDay(1u, "1 Day"),
+    OneWeek(2u, "1 Week"),
+    All(3u, "All"),
+}
+
+// Matches NotificationStatusBarStyle in pebble-firmware:include/pbl/services/notifications/alerts_preferences_private.h.
+internal enum class NotificationStatusBarStyle(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+    Default(0u, "Default"),
+    Bold(1u, "Bold"),
+    BigBold(2u, "Big & Bold"),
+}
+
 // Matches BacklightDynamicMode in pebble-firmware:src/fw/shell/prefs.h. Off disables dynamic
 // scaling; the other modes select how bright the environment must get before the backlight
 // ramps to max intensity (Bright ramps up earliest, Dim latest).
-enum class BacklightDynamicMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+internal enum class BacklightDynamicMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Off(0u, "Off"),
     Bright(1u, "Bright"),
     Standard(2u, "Standard"),
@@ -542,43 +656,47 @@ enum class BacklightDynamicMode(override val code: UByte, override val displayNa
 // Matches BacklightPreset in pebble-firmware:src/fw/shell/prefs.h. Each preset bundles the
 // ambient sensor, dynamic mode, intensity and timeout settings; Advanced leaves them to be set
 // individually.
-enum class BacklightPresetMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+public enum class BacklightPresetMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     MaxBrightness(0u, "Max Brightness"),
     Standard(1u, "Standard"),
     BatterySaver(2u, "Battery Saver"),
     Advanced(3u, "Advanced"),
 }
 
-// Codes MUST match the ShellLanguage enum in pebble-firmware:fw/shell/prefs.h. "Custom" (0) means
-// the watch uses whatever language pack was uploaded via PutBytes (see LanguagePackInstaller).
-enum class WatchLanguage(override val code: UByte, override val displayName: String) : WatchPrefEnum {
-    Custom(0u, "Custom (Language Pack)"),
-    English(1u, "English"),
+// How the Timeline Quick View peek is drawn on watchfaces that don't support it. Codes match
+// TimelinePeekUnsupportedFaceMode in pebble-firmware:fw/shell/prefs.h. Only watch models with
+// TIMELINE_PEEK_WATCHFACE_FIT_SUPPORTED honour this; others discard the synced value.
+internal enum class TimelinePeekFaceMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+    Overlay(0u, "Overlay"),
+    ShiftUp(2u, "Shift Up"),
+    SquishUp(1u, "Squish Up"),
 }
 
-enum class EnumWatchPref(
+internal enum class ActivityInsightsStyle(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+    Standard(0u, "Standard"),
+    Playful(1u, "Playful"),
+}
+
+public enum class EnumWatchPref(
     override val id: String,
     override val displayName: String,
     override val defaultValue: WatchPrefEnum,
-    val options: List<WatchPrefEnum>,
+    public val options: List<WatchPrefEnum>,
     override val isDebugSetting: Boolean = false,
-    override val description: String? = null,
-    override val minFirmware: WatchPrefMinFirmware? = null,
+    internal val minFirmware: WatchPrefMinFirmware? = null,
 ) : WatchPref<WatchPrefEnum> {
     SystemTextSize(
         "systemTextSize",
         "Text Size",
         ContentSize.Default,
         ContentSize.entries,
-        description = "Text size for system menus and the launcher",
         minFirmware = WatchPrefMinFirmware(4, 39),
     ),
     NotificationTextSize(
         "notifTextSize",
-        "Text Size",
+        "Notification Text Size",
         NotificationContentSize.Default,
         NotificationContentSize.entries,
-        description = "Text size for notifications",
         minFirmware = WatchPrefMinFirmware(4, 39),
     ),
     NotificationFilter(
@@ -617,6 +735,12 @@ enum class EnumWatchPref(
             VibeScore.NudgeNudge,
             VibeScore.Jackhammer,
             VibeScore.Mario,
+            VibeScore.DoublePulseMedium,
+            VibeScore.PebbleMorse,
+            VibeScore.Heartbeat,
+            VibeScore.DoubleTap,
+            VibeScore.Wave,
+            VibeScore.Imperial,
         ),
     ),
     VibeScoreCalls(
@@ -631,6 +755,12 @@ enum class EnumWatchPref(
             VibeScore.NudgeNudge,
             VibeScore.Jackhammer,
             VibeScore.Mario,
+            VibeScore.DoublePulseMedium,
+            VibeScore.PebbleMorse,
+            VibeScore.Heartbeat,
+            VibeScore.DoubleTap,
+            VibeScore.Wave,
+            VibeScore.Imperial,
         ),
     ),
     VibeScoreAlarms(
@@ -644,7 +774,21 @@ enum class EnumWatchPref(
             VibeScore.Reveille,
             VibeScore.Mario,
             VibeScore.Gentle,
+            VibeScore.DoublePulseMedium,
+            VibeScore.PebbleMorse,
+            VibeScore.Heartbeat,
+            VibeScore.DoubleTap,
+            VibeScore.Wave,
+            VibeScore.Imperial,
         ),
+    ),
+    VibeScoreHourly(
+        "vibeScoreHourly", "Vibration - Hourly Notice", VibeScore.Disabled, HOURLY_DISCONNECT_VIBE_SCORES,
+        minFirmware = FW_AFTER_4_47,
+    ),
+    VibeScoreOnDisconnect(
+        "vibeScoreOnDisconnect", "Vibration - On Disconnect", VibeScore.Disabled, HOURLY_DISCONNECT_VIBE_SCORES,
+        minFirmware = FW_AFTER_4_47,
     ),
     MenuScrollVibe(
         "menuScrollVibeBehavior", "Menu Scrolling - Vibration", MenuScrollVibeBehaviour.NoVibe,
@@ -660,7 +804,6 @@ enum class EnumWatchPref(
     BacklightPreset(
         id = "lightPreset",
         displayName = "Backlight Preset",
-        description = "Bundles the ambient sensor, dynamic backlight, brightness and timeout into one mode. Choose Advanced to configure them individually.",
         defaultValue = BacklightPresetMode.Standard,
         options = BacklightPresetMode.entries,
         minFirmware = WatchPrefMinFirmware(4, 22),
@@ -670,12 +813,10 @@ enum class EnumWatchPref(
         displayName = "Backlight Intensity",
         defaultValue = BacklightIntensityLevel.Medium,
         options = BacklightIntensityLevel.entries,
-        description = "Maximum backlight brightness when on",
     ),
     DynamicBacklightMode(
         id = "lightDynamicMode",
         displayName = "Dynamic Backlight",
-        description = "Automatically adjust backlight brightness to match your environment (using light sensor). Dimmer modes stay dimmer in bright light.",
         defaultValue = BacklightDynamicMode.Standard,
         options = BacklightDynamicMode.entries,
         minFirmware = WatchPrefMinFirmware(4, 22),
@@ -683,29 +824,67 @@ enum class EnumWatchPref(
     BacklightTouch(
         id = "lightTouch",
         displayName = "Backlight on Tap",
-        description = "Turn on backlight when tapping the screen",
         defaultValue = BacklightTouchWakeMode.DoubleTap,
         options = BacklightTouchWakeMode.entries,
     ),
     WindSpeed(
         id = "unitsWind",
         displayName = "Wind Speed",
-        description = "Automatic follows the Imperial Units setting.",
         defaultValue = WindUnits.FromDistance,
         options = WindUnits.entries,
         minFirmware = WatchPrefMinFirmware(4, 37),
     ),
-    Language(
-        id = "language",
-        displayName = "Language",
-        description = "Choose Custom to use the installed language pack.",
-        defaultValue = WatchLanguage.Custom,
-        options = WatchLanguage.entries,
-        minFirmware = WatchPrefMinFirmware(4, 28),
+    Temperature(
+        id = "unitsTemperature",
+        displayName = "Temperature",
+        defaultValue = TemperatureUnits.FromDistance,
+        options = TemperatureUnits.entries,
+        minFirmware = WatchPrefMinFirmware(4, 45),
+    ),
+    TimelineQuickViewUnsupportedFaces(
+        id = "timelineQuickViewWatchfaceFit",
+        displayName = "Timeline Quick View - Unsupported Faces",
+        defaultValue = TimelinePeekFaceMode.Overlay,
+        options = TimelinePeekFaceMode.entries,
+    ),
+    DarkMode(
+        id = "darkMode",
+        displayName = "Dark Mode",
+        defaultValue = DarkModeSetting.Off,
+        options = DarkModeSetting.entries,
+        minFirmware = FW_AFTER_4_47,
+    ),
+    LegacyAppDisplay(
+        id = "legacyAppRenderMode",
+        displayName = "Legacy App Display",
+        defaultValue = LegacyAppRenderMode.ScaledNearest,
+        options = LegacyAppRenderMode.entries,
+        minFirmware = FW_AFTER_4_47,
+    ),
+    NotificationGrouping(
+        id = "notifGroupingRange",
+        displayName = "Group by Sender",
+        defaultValue = NotificationGroupingRange.Never,
+        options = NotificationGroupingRange.entries,
+        minFirmware = FW_AFTER_4_47,
+    ),
+    NotificationStatusBar(
+        id = "notifStatusBarStyle",
+        displayName = "Notification Status Bar",
+        defaultValue = NotificationStatusBarStyle.Default,
+        options = NotificationStatusBarStyle.entries,
+        minFirmware = FW_AFTER_4_47,
+    ),
+    InsightsStyle(
+        id = "activityInsightsStyle",
+        displayName = "Insights Style",
+        defaultValue = ActivityInsightsStyle.Standard,
+        options = ActivityInsightsStyle.entries,
+        minFirmware = FW_AFTER_4_47,
     ),
     ;
 
-    override val type = WatchPrefType.TypeUInt8
+    override val type: WatchPrefType = WatchPrefType.TypeUInt8
     override fun decodeValue(value: String): WatchPrefEnum {
         val code = value.toUByteOrNull() ?: return defaultValue
         return options.firstOrNull { it.code == code } ?: defaultValue
@@ -714,16 +893,16 @@ enum class EnumWatchPref(
     override fun encodeValue(value: WatchPrefEnum): String = value.code.toString()
 }
 
-enum class NumberWatchPref(
+public enum class NumberWatchPref(
     override val id: String,
     override val displayName: String,
     override val defaultValue: Long,
     override val type: WatchPrefType,
-    val min: Int,
-    val max: Int,
-    val unit: String,
+    public val min: Int,
+    public val max: Int,
+    public val unit: String,
     override val isDebugSetting: Boolean = false,
-    override val description: String? = null,
+    internal val minFirmware: WatchPrefMinFirmware? = null,
 ) : WatchPref<Long> {
     BacklightTimeoutMs(
         id = "lightTimeoutMs",
@@ -737,7 +916,6 @@ enum class NumberWatchPref(
     AmbientLightThreshold(
         id = "lightAmbientThreshold",
         displayName = "Ambient Light Threshold",
-        description = "Controls how low ambient light needs to be to enable backlight (if using Ambient Light Sensor)",
         defaultValue = 800,
         type = WatchPrefType.TypeUInt32,
         min = 1,
@@ -757,12 +935,41 @@ enum class NumberWatchPref(
     NotificationTimeoutMs(
         id = "notifWindowTimeout",
         displayName = "Notification Timeout",
-        description = "Notifications time out (disappear) after this period (unless Quiet Time is enabled)",
         defaultValue = 3.minutes.inWholeMilliseconds,
         type = WatchPrefType.TypeUInt32,
         min = 15.seconds.inWholeMilliseconds.toInt(),
         max = 10.minutes.inWholeMilliseconds.toInt(),
         unit = "ms",
+    ),
+    BacklightColorSunriseMinute(
+        id = "lightColorSunriseMinute",
+        displayName = "Sunrise Time",
+        defaultValue = 6L * 60,
+        type = WatchPrefType.TypeUInt16,
+        min = 0,
+        max = 1439,
+        unit = "",
+        minFirmware = WatchPrefMinFirmware(4, 42),
+    ),
+    BacklightColorSunsetMinute(
+        id = "lightColorSunsetMinute",
+        displayName = "Sunset Time",
+        defaultValue = 18L * 60,
+        type = WatchPrefType.TypeUInt16,
+        min = 0,
+        max = 1439,
+        unit = "",
+        minFirmware = WatchPrefMinFirmware(4, 42),
+    ),
+    SpeakerVolume(
+        id = "speakerVolume",
+        displayName = "Speaker Volume",
+        defaultValue = 100,
+        type = WatchPrefType.TypeUInt8,
+        min = 0,
+        max = 100,
+        unit = "%",
+        minFirmware = FW_AFTER_4_47,
     ),
     ;
 
@@ -770,7 +977,7 @@ enum class NumberWatchPref(
     override fun encodeValue(value: Long): String = value.toString()
 }
 
-data class RgbColorPreset(val rgb: UInt, val displayName: String)
+public data class RgbColorPreset internal constructor(val rgb: UInt, val displayName: String)
 
 // LED_WARM_WHITE in pebble-firmware:src/fw/drivers/led_controller.h — also the firmware
 // backlight default on color-backlight boards.
@@ -793,35 +1000,41 @@ private val BACKLIGHT_COLOR_PRESETS = listOf(
     RgbColorPreset(0x00FFFFFFu, "Cool White"),
 )
 
-enum class RgbColorWatchPref(
+public enum class RgbColorWatchPref(
     override val id: String,
     override val displayName: String,
     override val defaultValue: UInt,
-    val presets: List<RgbColorPreset>,
+    public val presets: List<RgbColorPreset>,
     override val isDebugSetting: Boolean = false,
-    override val description: String? = null,
+    internal val minFirmware: WatchPrefMinFirmware? = null,
 ) : WatchPref<UInt> {
     BacklightColor(
         id = "lightColor",
         displayName = "Backlight Color",
         defaultValue = LED_WARM_WHITE_RGB,
         presets = BACKLIGHT_COLOR_PRESETS,
-        description = "LED color used when the backlight is on, unless over-ridden by an app (color-backlight watches only)",
+    ),
+    BacklightColorNight(
+        id = "lightColorNight",
+        displayName = "Night Backlight Color",
+        defaultValue = LED_WARM_WHITE_RGB,
+        presets = BACKLIGHT_COLOR_PRESETS,
+        minFirmware = WatchPrefMinFirmware(4, 42),
     ),
     ;
 
-    override val type = WatchPrefType.TypeUInt32
+    override val type: WatchPrefType = WatchPrefType.TypeUInt32
     override fun decodeValue(value: String): UInt = value.toUIntOrNull() ?: defaultValue
     override fun encodeValue(value: UInt): String = value.toString()
 }
 
-enum class ColorWatchPref(
+public enum class ColorWatchPref(
     override val id: String,
     override val displayName: String,
     override val defaultValue: TimelineColor,
-    val availableColors: List<TimelineColor>?,
+    public val availableColors: List<TimelineColor>?,
     override val isDebugSetting: Boolean = false,
-    override val description: String? = null,
+    internal val minFirmware: WatchPrefMinFirmware? = null,
 ) : WatchPref<TimelineColor> {
     // Choosing a color not in the seelction list crashes the watch - don't sync yet
 //    SettingsMenuHighlightColor(
@@ -858,9 +1071,27 @@ enum class ColorWatchPref(
 //            TimelineColor.BrilliantRose,
 //        ),
 //    ),
+    ThemeHighlightColor(
+        "themeHighlightColor",
+        "Accent Color",
+        TimelineColor.VividCerulean,
+        availableColors = listOf(
+            TimelineColor.SunsetOrange,
+            TimelineColor.ChromeYellow,
+            TimelineColor.Yellow,
+            TimelineColor.Green,
+            TimelineColor.Cyan,
+            TimelineColor.VividCerulean,
+            TimelineColor.BabyBlueEyes,
+            TimelineColor.LavenderIndigo,
+            TimelineColor.ShockingPink,
+            TimelineColor.BrilliantRose,
+        ),
+        minFirmware = FW_AFTER_4_47,
+    ),
     ;
 
-    override val type = WatchPrefType.TypeColor
+    override val type: WatchPrefType = WatchPrefType.TypeColor
     override fun decodeValue(value: String): TimelineColor = TimelineColor.findByName(value) ?: defaultValue
     override fun encodeValue(value: TimelineColor): String = value.identifier
 }
@@ -878,15 +1109,21 @@ enum class ColorWatchPref(
 - alarmsAppOpened
 - hrmPreferences (see HealthSettingsEntry)
 - heartRatePreferences (see HealthSettingsEntry)
+- spo2Preferences / bloodOxygenPreferences / bloodOxygenActivityPreferences (health toggles - belong with HealthSettingsEntry, not here)
 - workerId (need UI to figure out which apps are eligible)
+- language / langEnglish (holds a per-watch pack slot; set through LanguagePackInstaller instead)
+- textStyle (legacy content size; firmware no longer reads it - superseded by systemTextSize/notifTextSize)
  */
 
 private val logger = Logger.withTag("WatchPrefItem")
 
-/** Pre-v4.38 phone/watch sync key; superseded by systemTextSize and notifTextSize. */
-internal const val LEGACY_TEXT_STYLE_PREF_ID = "textStyle"
+/**
+ * Fork (stoandl): the pre-v4.39 text size key, superseded by systemTextSize and notifTextSize. A row an
+ * older libpebble3 stored for it seeds notifTextSize until that has its own (RealWatchPrefs).
+ */
+internal const val LEGACY_TEXT_STYLE_PREF_ID: String = "textStyle"
 
-fun DbWrite.asWatchPrefItem(params: ValueParams): WatchPrefItem? {
+internal fun DbWrite.asWatchPrefItem(params: ValueParams): WatchPrefItem? {
     try {
         val id = key.asByteArray().decodeToString().trimEnd('\u0000')
         if (id == LEGACY_TEXT_STYLE_PREF_ID) {

@@ -1,5 +1,14 @@
 package coredevices.ring.ui.screens.settings
 
+import coreapp.ring.generated.resources.Res
+import coreapp.ring.generated.resources.settings_actions_capture_type_note
+import coreapp.ring.generated.resources.settings_actions_capture_type_reminder
+import coreapp.ring.generated.resources.settings_destination_hold_to_reconfigure
+import coreapp.ring.generated.resources.settings_destination_not_connected
+import coreapp.ring.generated.resources.settings_actions_grant_actions
+import coreapp.ring.generated.resources.settings_actions_grant_sources
+import coreapp.ring.generated.resources.settings_actions_plugin_actions_count
+import coreapp.ring.generated.resources.settings_actions_plugin_sources_count
 import coredevices.ring.agent.DefaultCaptureType
 import androidx.compose.ui.state.ToggleableState
 import coredevices.ring.agent.IndexAction
@@ -15,13 +24,21 @@ import coredevices.ring.agent.integrations.providers.BuiltInIntegrationProviders
 import coredevices.ring.agent.integrations.providers.BuiltInIntegrationProviders.Notion
 import coredevices.ring.agent.integrations.providers.BuiltInIntegrationProviders.Obsidian
 import coredevices.ring.agent.integrations.providers.BuiltInIntegrationProviders.Tasker
+import coredevices.ring.agent.integrations.providers.IntegrationSupport
+import coredevices.ring.agent.integrations.providers.visibleDestinations
 import coredevices.ring.agent.pebble_plugin.FakePlugin
+import coredevices.ring.agent.pebble_plugin.FakePlugins
+import coredevices.ring.agent.pebble_plugin.PblPluginActionAgentIntegration
 import coredevices.ring.agent.pebble_plugin.PblPluginActionNoteIntegration
 import coredevices.ring.agent.pebble_plugin.PblPluginActionReminderIntegration
 import coredevices.ring.agent.pebble_plugin.PblPluginIntegrationProvider
 import coredevices.ring.agent.pebble_plugin.PluginGrant
+import coredevices.ring.agent.pebble_plugin.StorePlugin
 import coredevices.ring.service.button.GestureDestination
 import coredevices.ring.service.button.RingGesture
+import coredevices.ring.agent.integrations.providers.IntegrationProvider
+import coredevices.ring.ui.viewmodel.DestinationItem
+import coredevices.ring.ui.viewmodel.isPlugin
 import io.rebble.libpebblecommon.plugin.ActionDeclaration
 import io.rebble.libpebblecommon.plugin.SourceDeclaration
 import kotlin.test.Test
@@ -58,24 +75,21 @@ class IndexActionsSectionTest {
     }
 
     @Test
-    fun `info card hidden when a recording gesture routes to the local or remote agent`() {
-        listOf(GestureDestination.LocalAgent, GestureDestination.RemoteAgent).forEach { agent ->
-            assertFalse(
-                nothingRoutesToIndexAgent(
-                    mapOf(
-                        RingGesture.Hold to agent,
-                        RingGesture.ClickHold to GestureDestination.WebSearch,
-                    )
-                ),
-                "$agent",
+    fun `info card hidden when a recording gesture routes to the local agent`() {
+        assertFalse(
+            nothingRoutesToIndexAgent(
+                mapOf(
+                    RingGesture.Hold to GestureDestination.LocalAgent,
+                    RingGesture.ClickHold to GestureDestination.WebSearch,
+                )
             )
-        }
+        )
     }
 
     @Test
     fun `capture sentence labels follow the capture type`() {
-        assertEquals("note", captureTypeLabel(DefaultCaptureType.Note))
-        assertEquals("reminder", captureTypeLabel(DefaultCaptureType.Reminder))
+        assertEquals(Res.string.settings_actions_capture_type_note, captureTypeLabel(DefaultCaptureType.Note))
+        assertEquals(Res.string.settings_actions_capture_type_reminder, captureTypeLabel(DefaultCaptureType.Reminder))
         assertEquals(
             Notion.title,
             captureDestinationLabel(DefaultCaptureType.Note, Notion, GoogleTasks)
@@ -103,31 +117,28 @@ class IndexActionsSectionTest {
     }
 
     @Test
-    fun `contacts badge pluralises`() {
-        assertEquals("1 contact", contactsBadge(1))
-        assertEquals("2 contacts", contactsBadge(2))
-        assertEquals("0 contacts", contactsBadge(0))
+    fun `a destination is configurable once connected with a locker page or its own dialog`() {
+        val notion = DestinationItem.Installed(Notion, "Notion", connected = true, hasLockerPage = false)
+        val plugin = DestinationItem.Installed(Tasker, "Tasker", connected = true, hasLockerPage = true)
+        val unconnected = plugin.copy(connected = false)
+        val hasDialog = { provider: IntegrationProvider -> noteConfigureDialog(provider) != null }
+
+        assertTrue(notion.isConfigurable(hasDialog))
+        assertFalse(notion.isConfigurable())
+        assertTrue(plugin.isConfigurable())
+        assertFalse(unconnected.isConfigurable(hasDialog))
+        assertFalse(DestinationItem.InStore(StorePlugin(FakePlugin(name = "Things").metadata, configurable = true)).isConfigurable())
     }
 
     @Test
-    fun `note destinations list every provider and mark unauthorized ones as unconnected`() {
-        val options = noteDestOptions(
-            providers = listOf(Index, Notion, Obsidian, Tasker),
-            available = listOf(Index),
-        )
-        assertEquals(listOf(Index, Notion, Obsidian, Tasker), options.map { it.provider })
-        assertEquals(listOf(Index), options.filter { it.connected }.map { it.provider })
-        assertEquals("Index Notes", options.first().title)
-    }
+    fun `row subtitles say not connected, then hold to reconfigure`() {
+        val connected = DestinationItem.Installed(Notion, "Notion", connected = true, hasLockerPage = false)
+        val inStore = DestinationItem.InStore(StorePlugin(FakePlugin(name = "Things").metadata, configurable = false))
 
-    @Test
-    fun `reminder destinations use the reminders label`() {
-        val options = reminderDestOptions(
-            providers = listOf(Index, GoogleTasks),
-            available = listOf(Index, GoogleTasks),
-        )
-        assertEquals(listOf("Index Reminders", "Google Tasks"), options.map { it.title })
-        assertTrue(options.all { it.connected })
+        assertNull(connected.rowSubtitle(configurable = false))
+        assertEquals(Res.string.settings_destination_hold_to_reconfigure, connected.rowSubtitle(configurable = true))
+        assertEquals(Res.string.settings_destination_not_connected, connected.copy(connected = false).rowSubtitle(configurable = false))
+        assertEquals(Res.string.settings_destination_not_connected, inStore.rowSubtitle(configurable = false))
     }
 
     @Test
@@ -164,40 +175,47 @@ class IndexActionsSectionTest {
         assertNull(noteConfigureDialog(Tasker))
     }
 
+    private fun thingsPlugin(vararg kinds: IntegrationSupport) = FakePlugin(
+        actions = kinds.map {
+            ActionDeclaration(
+                name = when (it) {
+                    IntegrationSupport.Note -> PblPluginActionNoteIntegration.ACTION_NAME
+                    IntegrationSupport.Reminder, IntegrationSupport.List -> PblPluginActionReminderIntegration.ACTION_NAME
+                    IntegrationSupport.Agent -> PblPluginActionAgentIntegration.ACTION_NAME
+                }
+            )
+        },
+        name = "Things",
+        sources = kinds.map {
+            SourceDeclaration(
+                category = when (it) {
+                    IntegrationSupport.Note -> PblPluginActionNoteIntegration.CATEGORY
+                    IntegrationSupport.Reminder, IntegrationSupport.List -> PblPluginActionReminderIntegration.CATEGORY
+                    IntegrationSupport.Agent -> PblPluginActionAgentIntegration.CATEGORY
+                },
+                items = listOf("configured"),
+            )
+        },
+    )
+
     @Test
-    fun `note destinations are only configurable once connected`() {
-        val options = noteDestOptions(
-            providers = listOf(Index, Notion, Obsidian),
-            available = listOf(Index, Obsidian),
-        )
-        assertEquals(listOf(Obsidian), options.filter { it.configurable }.map { it.provider })
-        assertFalse(
-            noteDestOptions(providers = listOf(Index, Obsidian), available = emptyList()).any { it.configurable }
-        )
+    fun `only the built-in feed, iPhone Reminders and plugins are offered`() {
+        val plugin = PblPluginIntegrationProvider.forPlugin(thingsPlugin(IntegrationSupport.Note).metadata, FakePlugins())!!
+        val all = listOf(Index, Notion, Obsidian, GoogleTasks, IosReminders, Tasker, plugin)
+
+        assertEquals(listOf(Index, IosReminders, plugin), all.visibleDestinations())
     }
 
     @Test
-    fun `plugin destinations are configurable once connected and they have a config page`() {
-        val plugin = PblPluginIntegrationProvider.forPlugin(
-            FakePlugin(
-                actions = listOf(
-                    ActionDeclaration(name = PblPluginActionNoteIntegration.ACTION_NAME),
-                    ActionDeclaration(name = PblPluginActionReminderIntegration.ACTION_NAME),
-                ),
-                name = "Things",
-                sources = listOf(
-                    SourceDeclaration(category = PblPluginActionNoteIntegration.CATEGORY, items = listOf("configured")),
-                    SourceDeclaration(category = PblPluginActionReminderIntegration.CATEGORY, items = listOf("configured")),
-                ),
-            )
-        )!!
-        val withPage = setOf(plugin.pluginUuid)
+    fun `store plugins know the kinds their manifest can take`() {
+        val both = StorePlugin(thingsPlugin(IntegrationSupport.Note, IntegrationSupport.Reminder).metadata, configurable = false)
 
-        assertTrue(noteDestOptions(listOf(plugin), listOf(plugin), withPage).single().configurable)
-        assertTrue(reminderDestOptions(listOf(plugin), listOf(plugin), withPage).single().configurable)
-        assertFalse(noteDestOptions(listOf(plugin), listOf(plugin)).single().configurable)
-        assertFalse(noteDestOptions(listOf(plugin), emptyList(), withPage).single().configurable)
-        assertFalse(reminderDestOptions(listOf(GoogleTasks), listOf(GoogleTasks), withPage).single().configurable)
+        assertEquals("Things", both.title)
+        assertEquals(
+            setOf(IntegrationSupport.Note, IntegrationSupport.Reminder, IntegrationSupport.List),
+            both.supports,
+        )
+        assertTrue(DestinationItem.InStore(both).isPlugin)
     }
 
     @Test
@@ -257,13 +275,16 @@ class IndexActionsSectionTest {
 
     @Test
     fun `plugin summary counts each grant`() {
-        assertEquals("2 actions · 1 data source", pluginSummary(plugin()))
-        assertEquals("1 action", pluginSummary(plugin(actions = PluginGrantState(listOf("next"), true), sources = null)))
-        assertEquals(
-            "2 data sources",
-            pluginSummary(plugin(actions = null, sources = PluginGrantState(listOf("a/b", "a/c"), true))),
-        )
-        assertEquals("Use actions", grantLabel(PluginGrant.Actions))
-        assertEquals("Use data sources", grantLabel(PluginGrant.Sources))
+        val actions = Res.plurals.settings_actions_plugin_actions_count
+        val sources = Res.plurals.settings_actions_plugin_sources_count
+        assertEquals(listOf(actions to 2, sources to 1), pluginGrantCounts(plugin()))
+        assertEquals(listOf(actions to 1), pluginGrantCounts(plugin(actions = PluginGrantState(listOf("next"), true), sources = null)))
+        assertEquals(listOf(sources to 2), pluginGrantCounts(plugin(actions = null, sources = PluginGrantState(listOf("a/b", "a/c"), true))))
+    }
+
+    @Test
+    fun `grant labels`() {
+        assertEquals(Res.string.settings_actions_grant_actions, grantLabel(PluginGrant.Actions))
+        assertEquals(Res.string.settings_actions_grant_sources, grantLabel(PluginGrant.Sources))
     }
 }

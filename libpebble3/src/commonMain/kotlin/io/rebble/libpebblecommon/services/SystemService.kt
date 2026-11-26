@@ -1,6 +1,7 @@
 package io.rebble.libpebblecommon.services
 
 import co.touchlab.kermit.Logger
+import io.rebble.libpebblecommon.WatchConfigFlow
 import io.rebble.libpebblecommon.connection.ConnectedPebble
 import io.rebble.libpebblecommon.connection.PebbleProtocolHandler
 import io.rebble.libpebblecommon.connection.PhoneCapabilities
@@ -44,11 +45,12 @@ import kotlin.time.Instant
 /**
  * Singleton to handle sending notifications cleanly, as well as TODO: receiving/acting on action events
  */
-class SystemService(
+internal class SystemService(
     private val protocolHandler: PebbleProtocolHandler,
     private val scope: ConnectionCoroutineScope,
     private val phoneCapabilities: PhoneCapabilities,
-    private val platformFlags: PlatformFlags
+    private val platformFlags: PlatformFlags,
+    private val watchConfig: WatchConfigFlow,
 ) : ProtocolService,
     ConnectedPebble.Debug, ConnectedPebble.Time {
     private val logger = Logger.withTag("SystemService")
@@ -96,6 +98,11 @@ class SystemService(
         return WatchColor.fromProtocolNumber(color)
     }
 
+    private fun capabilitiesToSend(): List<ProtocolCapsFlag> {
+        val caps = phoneCapabilities.capabilities.toList()
+        return if (watchConfig.value.notificationWindowState) caps else caps - ProtocolCapsFlag.SupportsNotificationWindowState
+    }
+
     suspend fun sendPhoneVersionResponse() {
         // TODO put all this stuff in libpebble config
         protocolHandler.send(
@@ -107,7 +114,7 @@ class SystemService(
                 4u,
                 4u,
                 2u,
-                ProtocolCapsFlag.makeFlags(phoneCapabilities.capabilities.toList())
+                ProtocolCapsFlag.makeFlags(capabilitiesToSend())
             )
         )
     }
@@ -257,7 +264,7 @@ private val FIRMWARE_UPDATE_STATUS_TIMEOUT = 15.seconds
 
 private val FIRMWARE_VERSION_REGEX = Regex("v?([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?(?:-(.*))?")
 
-data class FirmwareVersion(
+public data class FirmwareVersion(
     val stringVersion: String,
     val timestamp: Instant,
     val major: Int,
@@ -291,8 +298,8 @@ data class FirmwareVersion(
         return code() + timestamp.hashCode()
     }
 
-    companion object {
-        fun from(
+    public companion object {
+        public fun from(
             tag: String,
             isRecovery: Boolean,
             gitHash: String,
@@ -323,7 +330,7 @@ data class FirmwareVersion(
             )
         }
 
-        fun FirmwareVersion.slot(): Int? = when {
+        internal fun FirmwareVersion.slot(): Int? = when {
             isDualSlot && isSlot0 -> 0
             isDualSlot && !isSlot0 -> 1
             else -> null
@@ -331,7 +338,7 @@ data class FirmwareVersion(
     }
 }
 
-fun WatchFirmwareVersion.firmwareVersion(): FirmwareVersion? {
+internal fun WatchFirmwareVersion.firmwareVersion(): FirmwareVersion? {
     val properties = FirmwareProperty.fromFlags(flags.get())
     Logger.d { "WatchFirmwareVersion flags = ${flags.get()}" }
     return FirmwareVersion.from(
@@ -344,7 +351,7 @@ fun WatchFirmwareVersion.firmwareVersion(): FirmwareVersion? {
     )
 }
 
-data class WatchInfo(
+public data class WatchInfo(
     val runningFwVersion: FirmwareVersion,
     val recoveryFwVersion: FirmwareVersion?,
     val platform: WatchHardwarePlatform,
@@ -376,7 +383,7 @@ private val FwVersionSupportsCustomVibePatterns = FirmwareVersion(
     isSlot0 = false,
 )
 
-fun WatchVersionResponse.watchInfo(color: WatchColor): WatchInfo {
+internal fun WatchVersionResponse.watchInfo(color: WatchColor): WatchInfo {
     val runningFwVersion = running.firmwareVersion()
     checkNotNull(runningFwVersion)
     val recoveryFwVersion = recovery.firmwareVersion()
@@ -424,7 +431,7 @@ fun WatchVersionResponse.watchInfo(color: WatchColor): WatchInfo {
     )
 }
 
-fun ByteArray.toMacAddressString(): String {
+internal fun ByteArray.toMacAddressString(): String {
     require(size == 6) { "MAC address must be 6 bytes long" }
     return reversed().joinToString(":") { byte ->
         val intRepresentation = byte.toInt() and 0xFF

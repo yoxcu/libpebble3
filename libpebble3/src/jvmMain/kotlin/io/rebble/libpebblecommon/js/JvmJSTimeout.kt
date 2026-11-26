@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-class JvmJSTimeout(
+internal class JvmJSTimeout(
     private val scope: CoroutineScope,
     private val jsThread: ExecutorCoroutineDispatcher,
     private val evalFn: (String) -> Unit,

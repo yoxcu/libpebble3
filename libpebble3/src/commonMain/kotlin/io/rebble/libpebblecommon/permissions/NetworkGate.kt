@@ -5,18 +5,20 @@ import io.rebble.libpebblecommon.plugin.PluginNetworkVerdict
 import io.rebble.libpebblecommon.plugin.PluginPermissions
 import kotlin.uuid.Uuid
 
-fun interface NetworkAccess {
+internal fun interface NetworkAccess {
     /** [wait]: never from a blocking callback. */
     suspend fun check(url: String, wait: Boolean): PluginNetworkVerdict
 }
 
 /** A legacy app is checked against `GlobalInternet` instead. */
-class NetworkGate(
+internal class NetworkGate(
     private val permissions: AppPermissions,
     private val name: String,
     private val appUuid: Uuid,
+    private val prompt: Boolean = true,
 ) : NetworkAccess {
     override suspend fun check(url: String, wait: Boolean): PluginNetworkVerdict {
+        // stoandl: plugin switch (WatchConfig.enablePlugins): off, any requestable URL goes, unrecorded.
         if (!permissions.enforcing) {
             return if (PluginNetworkPolicy.isRequestable(url)) {
                 PluginNetworkVerdict.Allowed
@@ -29,7 +31,7 @@ class NetworkGate(
         val subject = permissions.subjectOf(appUuid)
             ?: return PluginNetworkVerdict.Denied("$name isn't installed")
         val permission = if (subject.legacy) PluginPermissions.GLOBAL_INTERNET else scoped
-        val decision = permissions.request(subject, permission, wait)
+        val decision = if (prompt) permissions.request(subject, permission, wait) else permissions.check(subject, permission)
         return if (decision == PermissionDecision.Granted) {
             PluginNetworkVerdict.Allowed
         } else {

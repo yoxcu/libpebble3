@@ -4,5 +4,5 @@ import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.stoandlConfigDir
 import kotlinx.io.files.Path
 
-actual fun getFirmwareDownloadDirectory(context: AppContext): Path =
+internal actual fun getFirmwareDownloadDirectory(context: AppContext): Path =
     Path(stoandlConfigDir().absolutePath, "firmware")

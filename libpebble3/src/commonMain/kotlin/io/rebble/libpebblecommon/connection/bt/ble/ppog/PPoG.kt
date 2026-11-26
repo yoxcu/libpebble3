@@ -1,6 +1,5 @@
 package io.rebble.libpebblecommon.connection.bt.ble.ppog
 
-import androidx.compose.ui.util.fastForEachReversed
 import co.touchlab.kermit.Logger
 import io.ktor.utils.io.writeByteArray
 import io.rebble.libpebblecommon.BleConfigFlow
@@ -22,14 +21,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.min
 import kotlin.time.Duration.Companion.seconds
 
-interface PPoGPacketSender {
+internal interface PPoGPacketSender {
     suspend fun sendPacket(packet: ByteArray): Boolean
     fun wasRestoredWithSubscribedCentral(): Boolean
+    suspend fun onInitTimeout() {}
 }
 
-class PPoGStream(val inboundPPoGBytesChannel: Channel<ByteArray> = Channel(capacity = 100))
+internal class PPoGStream(val inboundPPoGBytesChannel: Channel<ByteArray> = Channel(capacity = 100))
 
-class PPoG(
+internal class PPoG(
     private val pebbleProtocolStreams: PebbleProtocolStreams,
     private val pPoGStream: PPoGStream,
     private val pPoGPacketSender: PPoGPacketSender,
@@ -83,6 +83,9 @@ class PPoG(
                     logger.d("PPoG init abandoned after close()")
                     return@launch
                 }
+                // Upstream (7508fdd1): a forward init timeout lets the GATT server re-publish its
+                // services over the still-up link (gated by republishGattServicesOnPpogInitTimeout).
+                if (!reversed) pPoGPacketSender.onInitTimeout()
                 throw ConnectionException(ConnectionFailureReason.TimeoutInitializingPpog)
             }
             runConnection(params)
@@ -252,7 +255,7 @@ class PPoG(
         }
 
         fun resendInflightPackets() {
-            inflightPackets.fastForEachReversed { packet ->
+            inflightPackets.asReversed().forEach { packet ->
                 val resendPacket = packet.copy(attemptCount = packet.attemptCount + 1)
                 if (resendPacket.attemptCount > MAX_NUM_RETRIES) {
                     logger.w("Exceeded max retries")

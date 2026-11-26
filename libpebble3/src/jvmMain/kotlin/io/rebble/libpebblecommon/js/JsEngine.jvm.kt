@@ -37,7 +37,7 @@ import kotlin.time.Duration.Companion.seconds
  * `crypto.getRandomValues` is provided (WebView has it, and plugins otherwise fall back to
  * `Math.random` for OAuth state).
  */
-actual class JsEngine actual constructor(
+internal actual class JsEngine actual constructor(
     appContext: AppContext,
     scope: CoroutineScope,
     private val name: String,
@@ -119,12 +119,13 @@ actual class JsEngine actual constructor(
         ctx.close(cancelIfExecuting)
     }
 
-    private companion object {
-        const val DISPATCH_NAMESPACE = "__jsEngineDispatch"
-        val STOP_TIMEOUT = 5.seconds
+    /** As Android's: [GraalJsRunner] binds its [JsEngineInterface]s (WebSocket) through the same proxy. */
+    internal companion object {
+        const val DISPATCH_NAMESPACE: String = "__jsEngineDispatch"
+        private val STOP_TIMEOUT = 5.seconds
 
         /** Exactly one host member is reachable from JS: [JsEngineDispatcher.dispatch]. */
-        val DISPATCH_ONLY: HostAccess = HostAccess.newBuilder()
+        private val DISPATCH_ONLY: HostAccess = HostAccess.newBuilder()
             .allowAccess(
                 JsEngineDispatcher::class.java.getMethod(
                     "dispatch", String::class.java, String::class.java, String::class.java,
@@ -162,7 +163,7 @@ actual class JsEngine actual constructor(
          * fails without host class lookup; removing them keeps the global scope what a plugin sees
          * on JavaScriptCore. Then `crypto.getRandomValues`, over [RandomSource].
          */
-        val LOCKDOWN_JS = """
+        private val LOCKDOWN_JS = """
             (function (global) {
               ['Java', 'Packages', 'java', 'javax', 'javafx', 'com', 'org', 'edu', 'arguments']
                 .forEach(function (key) { delete global[key]; });
@@ -193,8 +194,8 @@ actual class JsEngine actual constructor(
 /** Backs `crypto.getRandomValues`; reachable only through the lockdown shim (no proxy global). */
 private object RandomSource : JsEngineInterface {
     private val random = SecureRandom()
-    override val name = "__engineRandom"
-    override val methods = listOf("hex")
+    override val name: String = "__engineRandom"
+    override val methods: List<String> = listOf("hex")
 
     @OptIn(ExperimentalStdlibApi::class)
     override fun dispatch(method: String, args: List<Any?>): Any? {

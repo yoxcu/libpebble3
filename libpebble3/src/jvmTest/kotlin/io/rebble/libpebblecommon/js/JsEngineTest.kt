@@ -1,5 +1,6 @@
 package io.rebble.libpebblecommon.js
 
+import com.russhwolf.settings.MapSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -11,11 +12,19 @@ import io.rebble.libpebblecommon.LibPebbleConfig
 import io.rebble.libpebblecommon.WatchConfigFlow
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.di.stub
+import io.rebble.libpebblecommon.host.testJvmHost
 import io.rebble.libpebblecommon.permissions.NetworkAccess
+import io.rebble.libpebblecommon.permissions.PermissionDecision
 import io.rebble.libpebblecommon.permissions.RunningApps
 import io.rebble.libpebblecommon.plugin.JsPlugin
+import io.rebble.libpebblecommon.plugin.PluginLogs
 import io.rebble.libpebblecommon.plugin.PluginManifest
 import io.rebble.libpebblecommon.plugin.PluginNetworkVerdict
+import io.rebble.libpebblecommon.plugin.PluginRegistry
+import io.rebble.libpebblecommon.plugin.PluginSources
+import io.rebble.libpebblecommon.plugin.SourceUpdate
+import io.rebble.libpebblecommon.plugin.files.FakePluginFileSystem
+import io.rebble.libpebblecommon.plugin.files.PluginFileAccess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,27 +33,29 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
 /**
  * The JVM [JsEngine] under upstream's real plugin host ([JsPlugin]: PLUGIN_HOST_JS, FETCH_JS,
- * localStorage, the XHR manager) with an unmodified example plugin from `test-apps/`, and the
- * engine's own guarantees: one host method, JSON-shaped arguments, no way out to the JVM.
+ * localStorage, the XHR manager) with an unmodified example plugin (upstream's `test-apps/stocks`,
+ * kept in `resources/js/stocks` since upstream moved its plugins out of the tree in d3e41414), and
+ * the engine's own guarantees: one host method, JSON-shaped arguments, no way out to the JVM.
  */
 class JsEngineTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -84,18 +95,21 @@ class JsEngineTest {
     }
 
     private suspend fun engineWith(vararg interfaces: JsEngineInterface, name: String = "test") =
-        JsEngine(AppContext(), scope, name, interfaces.toList()).also {
+        JsEngine(AppContext(testJvmHost()), scope, name, interfaces.toList()).also {
             engines += it
             it.start()
         }
 
+    /** A file of the stocks plugin, as upstream last shipped it in `test-apps/stocks` (d3e41414^). */
+    private fun stocks(name: String): String =
+        requireNotNull(JsEngineTest::class.java.getResource("/js/stocks/$name")) { "no stocks/$name" }.readText()
+
     @Test
     fun stocksPluginServesItsSource() = runBlocking<Unit> {
-        // The plugin as upstream ships it, not a copy: whatever it does next, this runs it.
-        val app = File("../test-apps/stocks")
+        // The plugin as upstream shipped it, not a rewrite: whatever the host does next, this runs it.
         val manifest = lenientJson.decodeFromString(
             PluginManifest.serializer(),
-            Json.parseToJsonElement(File(app, "package.json").readText())
+            Json.parseToJsonElement(stocks("package.json"))
                 .jsonObject["pebble"]!!.jsonObject["plugin"].toString(),
         )
         val requested = CopyOnWriteArrayList<String>()
@@ -109,21 +123,36 @@ class JsEngineTest {
             )
         }) { install(WebSockets) }
         val config = WatchConfigFlow(MutableStateFlow(LibPebbleConfig()))
-        val timeline = RemoteTimelineEmulator(config, Json, stub(), stub(), testPermissions(config))
+        val permissions = testPermissions(config)
+        val timeline = RemoteTimelineEmulator(config, Json, stub(), stub(), stub(), permissions)
+        val files = FakePluginFileSystem()
         val plugin = JsPlugin(
             pluginUuid = Uuid.random(),
             name = "Stocks",
             manifest = manifest,
-            script = { File(app, manifest.script).readText() },
-            appContext = AppContext(),
+            script = { stocks(manifest.script) },
+            appContext = AppContext(testJvmHost()),
             scope = scope,
             httpClient = yahoo,
-            httpInterceptorManager = HttpInterceptorManager(timeline, InjectedPKJSHttpInterceptors(emptyList())),
-            networkAccess = NetworkAccess { _, _ -> PluginNetworkVerdict.Allowed },
+            httpInterceptorManager = HttpInterceptorManager(timeline, InjectedPKJSHttpInterceptors(emptyList()), NoUsage),
+            networkAccess = { NetworkAccess { _, _ -> PluginNetworkVerdict.Allowed } },
+            queryPermission = { PermissionDecision.Granted },
             runningApps = RunningApps(NoWatches),
+            fileAccess = PluginFileAccess(permissions, testPermissionDao(), files),
+            fileSystem = files,
+            logs = PluginLogs(),
+            dataUsage = NoUsage,
+            // Nothing else serves a source: a read of another plugin's answers "unavailable".
+            otherSources = PluginSources(PluginRegistry(emptySet(), MapSettings()), { null }, { _, key -> listOf(key) }) { _, _, _ ->
+                emptyFlow()
+            },
+            timeline = timeline,
         )
 
-        val envelope = withTimeout(TIMEOUT) { plugin.observe("finance", "stock", null, null).first() }
+        val update = withTimeout(TIMEOUT) {
+            plugin.observe("finance", "stock", properties = null, iconPixelSize = null, limit = null, prompt = false).first()
+        }
+        val envelope = assertIs<SourceUpdate.Data>(update, update.toString()).envelope
 
         assertEquals(listOf("^GSPC"), envelope.instances.map { it.instanceId })
         val price = envelope.instances.single().properties.getValue("price")

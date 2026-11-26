@@ -48,6 +48,19 @@ class DelegatingNoteIntegration(
     }
 }
 
+/** Wraps an external agent integration so each delivered message also records a delegated item. */
+class DelegatingAgentIntegration(
+    private val delegate: AgentIntegration,
+    private val integrationTitle: String,
+    private val items: DelegatedIntegrationItems,
+) : AgentIntegration by delegate {
+    override suspend fun sendToAgent(message: String, chatId: String?, source: ItemSource?): String {
+        val ack = delegate.sendToAgent(message, chatId, source)
+        items.record(integrationTitle, message, source)
+        return ack
+    }
+}
+
 /** Wraps an external reminder integration so each successful create also records a delegated item. */
 class DelegatingReminderIntegration(
     private val delegate: ReminderIntegration,
@@ -62,6 +75,19 @@ class DelegatingReminderIntegration(
         source: ItemSource?,
     ): String {
         val id = delegate.createReminder(title, deadline, listId, notifyBefore, source)
+        items.record(integrationTitle, title, source)
+        return id
+    }
+}
+
+/** Wraps an external list integration so each added item also records a delegated item. */
+class DelegatingListIntegration(
+    private val delegate: ListIntegration,
+    private val integrationTitle: String,
+    private val items: DelegatedIntegrationItems,
+) : ListIntegration by delegate {
+    override suspend fun createListItem(title: String, deadline: Instant?, listId: String?, source: ItemSource?): String {
+        val id = delegate.createListItem(title, deadline, listId, source)
         items.record(integrationTitle, title, source)
         return id
     }

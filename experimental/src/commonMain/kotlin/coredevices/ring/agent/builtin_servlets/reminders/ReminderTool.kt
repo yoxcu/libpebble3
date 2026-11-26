@@ -9,13 +9,19 @@ import coredevices.mcp.SessionContext
 import coredevices.mcp.asFrozenClock
 import coredevices.mcp.data.SemanticResult
 import coredevices.mcp.data.ToolCallResult
+import coredevices.ring.agent.builtin_servlets.DESTINATION_ARG
+import coredevices.ring.agent.builtin_servlets.REMINDER_DESTINATION_DESCRIPTION
 import coredevices.ring.agent.integrations.itemSource
 import coredevices.ring.agent.integrations.providers.IntegrationProviderRepository
+import coredevices.ring.agent.integrations.providers.IntegrationSupport
 import coredevices.ring.agent.integrations.providers.externalDestination
-import coredevices.ring.ui.isLocale24HourFormat
-import io.modelcontextprotocol.kotlin.sdk.types.Tool
-import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
-import io.modelcontextprotocol.kotlin.sdk.types.toJson
+import coredevices.ring.agent.toolschema.builtinToolDefinitions
+import coredevices.util.isLocale24HourFormat
+import coredevices.toolschema.ToolDefinition
+import coredevices.toolschema.ToolParam
+import coredevices.util.capitalizeFirstWord
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
@@ -24,50 +30,11 @@ import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
-import kotlin.time.Clock
-import kotlin.time.Duration.Companion.hours
 
 class ReminderTool: BuiltInMcpTool(
-    definition = Tool(
-        name = TOOL_NAME,
-        description = TOOL_DESCRIPTION,
-        inputSchema = ToolSchema(
-            properties = JsonObject(
-                mapOf(
-                    "date_time_human" to JsonObject(
-                        mapOf(
-                            "type" to "string",
-                            "description" to "If provided by the user, the date and/or time to remind the user in human readable format. Must be in English — translate it if the user spoke another language. e.g. 'tomorrow at 13:00', 'next Monday at 9am', 'on July 5th at 14:30', 'at 3pm'"
-                        ).toJson()
-                    ),
-                    "duration_human" to JsonObject(
-                        mapOf(
-                            "type" to "string",
-                            "description" to "If provided by the user, the duration from now to remind the user in human readable format. Must be in English — translate it if the user spoke another language. e.g. 'in 2 hours', 'in 30 minutes', 'in 1 day and 3 hours'"
-                        ).toJson()
-                    ),
-                    "notification_hours_before" to JsonObject(
-                        mapOf(
-                            "type" to "number",
-                            "description" to "If the user requests to be reminded before the reminder time, set the number of hours here, for example 'before Monday' would be 24 hours notice, but 'before 3pm' would be 1 hour notice."
-                        ).toJson()
-                    ),
-                    "message" to JsonObject(
-                        mapOf(
-                            "type" to "string",
-                            "description" to "The message to remind the user e.g. 'Buy more milk'"
-                        ).toJson()
-                    ),
-                )
-            ),
-            required = listOf(
-                "message"
-            )
-        )
-    ),
+    definition = builtinToolDefinitions.getValue(TOOL_NAME),
     extraContext = """
         Only pass times to 'create_reminder' that the user actually said. If the user started to specify a reminder time but it was cut off, do not guess one and do not create the reminder; tell the user the time was missing. Omit the time fields entirely for reminders without a time.
     """.trimIndent()
@@ -80,12 +47,19 @@ class ReminderTool: BuiltInMcpTool(
         private val logger = Logger.withTag("ReminderTool")
     }
 
+    @ToolDefinition(servlet = ReminderServlet.NAME, name = TOOL_NAME, description = TOOL_DESCRIPTION)
     @Serializable
     private data class RemindArgs(
+        @ToolParam("If provided by the user, the date and/or time to remind the user in human readable format. Must be in English — translate it if the user spoke another language. e.g. 'tomorrow at 13:00', 'next Monday at 9am', 'on July 5th at 14:30', 'at 3pm'")
         val date_time_human: String? = null,
+        @ToolParam("If provided by the user, the duration from now to remind the user in human readable format. Must be in English — translate it if the user spoke another language. e.g. 'in 2 hours', 'in 30 minutes', 'in 1 day and 3 hours'")
         val duration_human: String? = null,
+        @ToolParam("If the user requests to be reminded before the reminder time, set the number of hours here, for example 'before Monday' would be 24 hours notice, but 'before 3pm' would be 1 hour notice.")
         val notification_hours_before: Double? = null,
-        val message: String
+        @ToolParam("The message to remind the user e.g. 'Buy more milk'")
+        val message: String,
+        @ToolParam(REMINDER_DESTINATION_DESCRIPTION)
+        val destination: String? = null,
     )
 
     @Serializable
@@ -97,6 +71,7 @@ class ReminderTool: BuiltInMcpTool(
 
     override suspend fun call(jsonInput: String, context: SessionContext): ToolCallResult {
         val remindArgs = JsonSnake.decodeFromString<RemindArgs>(jsonInput)
+            .let { it.copy(message = it.message.capitalizeFirstWord()) }
         val instant = (remindArgs.date_time_human ?: remindArgs.duration_human)?.let { dateTimeHuman ->
             val tz = TimeZone.currentSystemDefault()
             // Anchor time resolution to when the user actually spoke. When that's unknown, only
@@ -123,11 +98,9 @@ class ReminderTool: BuiltInMcpTool(
             }
             when (parsed) {
                 is InterpretedDateTime.AbsoluteDate -> {
-                    logger.d { "Parsed absolute date: $parsed will assume 9am" }
-                    LocalDateTime(
-                        date = parsed.date,
-                        time = LocalTime(9, 0)
-                    )
+                    val resolved = parsed.resolveDefaultTime(Clock.System.now(), tz)
+                    logger.d { "Parsed absolute date: $parsed resolved to $resolved" }
+                    resolved
                 }
                 is InterpretedDateTime.AbsoluteDateTime -> {
                     logger.d { "Parsed absolute date time: $parsed" }
@@ -214,8 +187,19 @@ class ReminderTool: BuiltInMcpTool(
             remindArgs.notification_hours_before?.takeIf { hours -> hours > 0 }?.hours
         }
 
+        val provider = providers.destinationProvider(remindArgs.destination, IntegrationSupport.Reminder)
+            ?: return ToolCallResult(
+                JsonSnake.encodeToString(
+                    RemindResult(
+                        success = false,
+                        errorMessage = "Unknown reminder destination '${remindArgs.destination}'. Use a " +
+                                "name from the context, or omit $DESTINATION_ARG to use the default."
+                    )
+                ),
+                SemanticResult.GenericFailure("Unknown reminder destination '${remindArgs.destination}'", llmRecoverable = true)
+            )
+
         return try {
-            val provider = providers.selectedReminderProvider.value
             val reminderId = providers.reminderIntegration(provider)
                 .createReminder(remindArgs.message, instant, notifyBefore = notifyBefore, source = context.itemSource())
             ToolCallResult(
@@ -223,7 +207,6 @@ class ReminderTool: BuiltInMcpTool(
                 SemanticResult.TaskCreation(
                     title = remindArgs.message,
                     deadline = instant,
-                    localReminderId = reminderId.toIntOrNull(),
                     notifyBeforeMillis = notifyBefore?.inWholeMilliseconds,
                     destination = provider.externalDestination,
                 )

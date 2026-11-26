@@ -39,20 +39,20 @@ private const val PPOG_CHAR_UUID = "10000001-328e-0fbb-c642-1aa6699bdada"
 private const val META_CHAR_UUID = "10000002-328e-0fbb-c642-1aa6699bdada"
 
 @DBusInterfaceName("org.bluez.GattManager1")
-interface BluezGattManager1 : DBusInterface {
+internal interface BluezGattManager1 : DBusInterface {
     fun RegisterApplication(application: DBusPath, options: Map<String, Variant<*>>)
     fun UnregisterApplication(application: DBusPath)
 }
 
 @DBusInterfaceName("org.bluez.GattCharacteristic1")
-interface BluezGattCharacteristic1 : DBusInterface {
+internal interface BluezGattCharacteristic1 : DBusInterface {
     fun ReadValue(options: Map<String, Variant<*>>): ByteArray
     fun WriteValue(value: ByteArray, options: Map<String, Variant<*>>)
     fun StartNotify()
     fun StopNotify()
 }
 
-actual fun openGattServer(
+internal actual fun openGattServer(
     appContext: AppContext,
     bleConfigFlow: BleConfigFlow,
     libPebbleCoroutineScope: LibPebbleCoroutineScope,
@@ -80,7 +80,7 @@ private fun findGattAdapterPath(): String? = try {
     }
 } catch (_: Exception) { null }
 
-actual class GattServer {
+internal actual class GattServer {
     // Pin inbound method-call dispatch to a SINGLE thread. The watch's PPoG packets arrive as
     // GattCharacteristic1.WriteValue calls; dbus-java's default multi-threaded dispatch delivers them
     // concurrently and out of order, so the ordered PPoG byte stream gets scrambled ("data out of
@@ -268,6 +268,12 @@ actual class GattServer {
     }
 
     actual fun wasRestoredWithSubscribedCentral(): Boolean = false
+
+    // Read only by GattServerManager.republishServicesAfterInitTimeout, which runs only when
+    // BleConfig.republishGattServicesOnPpogInitTimeout is set (default false, never set on the JVM).
+    // BlueZ keeps one notify state for the characteristic, not one per remote, so the JVM cannot tell
+    // whether *another* device is subscribed: say no, which never blocks a republish.
+    actual fun hasOtherSubscribedDevice(identifier: PebbleBleIdentifier): Boolean = false
 
     private inner class AppObjectManager : ObjectManager {
         override fun isRemote() = false

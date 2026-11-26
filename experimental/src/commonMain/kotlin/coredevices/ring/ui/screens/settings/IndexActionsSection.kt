@@ -22,9 +22,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
@@ -33,7 +36,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Power
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
@@ -48,14 +51,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,54 +73,128 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coreapp.ring.generated.resources.Res
+import coreapp.ring.generated.resources.settings_actions_add_mcp_server
+import coreapp.ring.generated.resources.settings_actions_add_mcp_server_subtitle
+import coreapp.ring.generated.resources.settings_actions_add_more_later
+import coreapp.ring.generated.resources.settings_actions_add_plugin
+import coreapp.ring.generated.resources.settings_actions_add_plugin_browse
+import coreapp.ring.generated.resources.settings_actions_add_plugin_later
+import coreapp.ring.generated.resources.settings_actions_allowed
+import coreapp.ring.generated.resources.settings_actions_beeper_messaging
+import coreapp.ring.generated.resources.settings_actions_beeper_messaging_example
+import coreapp.ring.generated.resources.settings_actions_bug_reports
+import coreapp.ring.generated.resources.settings_actions_bug_reports_example
+import coreapp.ring.generated.resources.settings_actions_calendar
+import coreapp.ring.generated.resources.settings_actions_calendar_example
+import coreapp.ring.generated.resources.settings_actions_capture_note_subtitle
+import coreapp.ring.generated.resources.settings_actions_capture_reminder_subtitle
+import coreapp.ring.generated.resources.settings_actions_capture_sheet_subtitle
+import coreapp.ring.generated.resources.settings_actions_capture_sheet_title
+import coreapp.ring.generated.resources.settings_actions_capture_type_note
+import coreapp.ring.generated.resources.settings_actions_capture_type_note_title
+import coreapp.ring.generated.resources.settings_actions_capture_type_reminder
+import coreapp.ring.generated.resources.settings_actions_capture_type_reminder_title
+import coreapp.ring.generated.resources.settings_actions_configure_plugin
+import coreapp.ring.generated.resources.settings_actions_contacts_count
+import coreapp.ring.generated.resources.settings_actions_denied
+import coreapp.ring.generated.resources.settings_actions_description
+import coreapp.ring.generated.resources.settings_actions_get_more
+import coreapp.ring.generated.resources.settings_actions_grant_actions
+import coreapp.ring.generated.resources.settings_actions_grant_sources
+import coreapp.ring.generated.resources.settings_actions_header
+import coreapp.ring.generated.resources.settings_actions_lists
+import coreapp.ring.generated.resources.settings_actions_lists_example
+import coreapp.ring.generated.resources.settings_actions_mcp_server
+import coreapp.ring.generated.resources.settings_actions_no_agent
+import coreapp.ring.generated.resources.settings_actions_notes
+import coreapp.ring.generated.resources.settings_actions_notes_example
+import coreapp.ring.generated.resources.settings_actions_notification_reply
+import coreapp.ring.generated.resources.settings_actions_notification_reply_example
+import coreapp.ring.generated.resources.settings_actions_plugin
+import coreapp.ring.generated.resources.settings_actions_plugin_actions_count
+import coreapp.ring.generated.resources.settings_actions_plugin_sources_count
+import coreapp.ring.generated.resources.settings_actions_reminders
+import coreapp.ring.generated.resources.settings_actions_reminders_example
+import coreapp.ring.generated.resources.settings_actions_saves_to
+import coreapp.ring.generated.resources.settings_actions_sentence_note
+import coreapp.ring.generated.resources.settings_actions_sentence_reminder
+import coreapp.ring.generated.resources.settings_actions_timers_alarms
+import coreapp.ring.generated.resources.settings_actions_timers_alarms_example
+import coreapp.ring.generated.resources.settings_actions_where_lists_save
+import coreapp.ring.generated.resources.settings_actions_where_notes_save
+import coreapp.ring.generated.resources.settings_actions_where_reminders_save
+import coreapp.ring.generated.resources.settings_gesture_dest_index_agent
+import coreapp.util.generated.resources.cancel
+import coreapp.util.generated.resources.connect
+import coreapp.util.generated.resources.settings
 import coredevices.ring.agent.DefaultCaptureType
 import coredevices.ring.agent.IndexAction
 import coredevices.ring.agent.IndexPlugin
 import coredevices.ring.agent.NOT_CONNECTED_REASON
 import coredevices.ring.agent.builtin_servlets.calendar.CalendarServlet
+import coredevices.ring.agent.builtin_servlets.bugreport.BugReportServlet
 import coredevices.ring.agent.builtin_servlets.clock.ClockServlet
 import coredevices.ring.agent.builtin_servlets.messaging.MessagingServlet
+import coredevices.ring.agent.builtin_servlets.notifications.NotificationReplyServlet
 import coredevices.ring.agent.builtin_servlets.notes.NoteServlet
+import coredevices.ring.agent.builtin_servlets.reminders.ListServlet
 import coredevices.ring.agent.builtin_servlets.reminders.ReminderServlet
 import coredevices.ring.agent.integrations.providers.BuiltInIntegrationProviders
 import coredevices.ring.agent.integrations.providers.IntegrationProvider
-import coredevices.ring.agent.integrations.providers.IntegrationProviderRepository
-import coredevices.ring.agent.integrations.providers.IntegrationSupport
 import coredevices.ring.agent.pebble_plugin.PblPluginIntegrationProvider
 import coredevices.ring.agent.pebble_plugin.PluginGrant
+import coredevices.ring.agent.pebble_plugin.StorePlugin
 import coredevices.indexai.data.entity.mcp.HttpMcpServerEntity
-import coredevices.ring.database.Preferences
 import coredevices.ring.service.button.GestureDestination
-import coredevices.ring.service.button.GestureRoutingPreferences
 import coredevices.ring.service.button.RingGesture
 import coredevices.ring.ui.components.SectionHeader
+import coredevices.ring.ui.screens.settings.geofence.GeofenceLocationsListDialog
 import coredevices.ring.ui.screens.settings.mcp.HttpServerEditDialog
 import coredevices.ring.ui.theme.IndexTheme
 import coredevices.ring.ui.theme.toggleButtonColors
+import coredevices.ring.ui.viewmodel.DestinationItem
+import coredevices.ring.ui.viewmodel.isConnected
+import coredevices.ring.ui.viewmodel.isPlugin
 import coredevices.ui.M3Dialog
-import org.koin.compose.koinInject
+import io.rebble.libpebblecommon.permissions.InstallReview
+import org.jetbrains.compose.resources.PluralStringResource
+import org.jetbrains.compose.resources.StringResource
+import org.jetbrains.compose.resources.pluralStringResource
+import org.jetbrains.compose.resources.stringResource
 import kotlin.uuid.Uuid
+import coreapp.util.generated.resources.Res as UtilRes
 
 /** Actions are only reachable through an Index agent, so they are off when no gesture routes to one. */
 internal fun nothingRoutesToIndexAgent(routes: Map<RingGesture, GestureDestination>): Boolean =
-    routes.values.none {
-        it == GestureDestination.IndexAgent ||
-            it == GestureDestination.LocalAgent ||
-            it == GestureDestination.RemoteAgent
-    }
+    routes.values.none { it == GestureDestination.IndexAgent || it == GestureDestination.LocalAgent }
 
-internal fun captureTypeLabel(type: DefaultCaptureType): String = type.title.lowercase()
+internal fun captureTypeLabel(type: DefaultCaptureType): StringResource = when (type) {
+    DefaultCaptureType.Note -> Res.string.settings_actions_capture_type_note
+    DefaultCaptureType.Reminder -> Res.string.settings_actions_capture_type_reminder
+}
 
+private fun captureSentence(type: DefaultCaptureType): StringResource = when (type) {
+    DefaultCaptureType.Note -> Res.string.settings_actions_sentence_note
+    DefaultCaptureType.Reminder -> Res.string.settings_actions_sentence_reminder
+}
+
+private fun captureTypeTitle(type: DefaultCaptureType): StringResource = when (type) {
+    DefaultCaptureType.Note -> Res.string.settings_actions_capture_type_note_title
+    DefaultCaptureType.Reminder -> Res.string.settings_actions_capture_type_reminder_title
+}
+
+@Composable
 internal fun contactsBadge(count: Int): String =
-    "$count ${if (count == 1) "contact" else "contacts"}"
+    pluralStringResource(Res.plurals.settings_actions_contacts_count, count, count)
 
 internal fun captureDestinationLabel(
     type: DefaultCaptureType,
@@ -128,42 +204,6 @@ internal fun captureDestinationLabel(
     DefaultCaptureType.Note -> noteProvider.notesTitle
     DefaultCaptureType.Reminder -> reminderProvider.remindersTitle
 }
-
-internal data class DestOption(
-    val provider: IntegrationProvider,
-    val title: String,
-    val connected: Boolean,
-    val configurable: Boolean = false,
-)
-
-/** [providers] is every note provider on this platform; [available] the connected subset. */
-internal fun noteDestOptions(
-    providers: List<IntegrationProvider>,
-    available: List<IntegrationProvider>,
-    configurablePlugins: Set<Uuid> = emptySet(),
-): List<DestOption> = providers.map {
-    val connected = it in available
-    DestOption(
-        provider = it,
-        title = it.notesTitle,
-        connected = connected,
-        configurable = connected &&
-            (noteConfigureDialog(it) != null || it.isConfigurablePlugin(configurablePlugins)),
-    )
-}
-
-internal fun reminderDestOptions(
-    providers: List<IntegrationProvider>,
-    available: List<IntegrationProvider>,
-    configurablePlugins: Set<Uuid> = emptySet(),
-): List<DestOption> = providers.map {
-    val connected = it in available
-    DestOption(it, it.remindersTitle, connected, connected && it.isConfigurablePlugin(configurablePlugins))
-}
-
-/** Plugins with a config page reopen it, as the locker's Settings button does. */
-internal fun IntegrationProvider.isConfigurablePlugin(configurablePlugins: Set<Uuid>): Boolean =
-    this is PblPluginIntegrationProvider && pluginUuid in configurablePlugins
 
 /** Actions that are switched off because they still need linking get a Connect button. */
 internal fun actionConnectDialog(action: IndexAction): ActionsDialog? =
@@ -194,55 +234,74 @@ internal fun noteConfigureDialog(provider: IntegrationProvider): ActionsDialog? 
 
 private data class ActionPresentation(val icon: ImageVector, val title: String, val example: String)
 
+@Composable
 private fun presentationFor(action: IndexAction): ActionPresentation = when (action.name) {
     NoteServlet.NAME -> ActionPresentation(
         Icons.Default.EditNote,
-        "Notes",
-        "“Remember I parked on level 3”",
+        stringResource(Res.string.settings_actions_notes),
+        stringResource(Res.string.settings_actions_notes_example),
     )
     ReminderServlet.NAME -> ActionPresentation(
         Icons.Default.Checklist,
-        "Reminders",
-        "“Remind me to call Mom at 5pm”",
+        stringResource(Res.string.settings_actions_reminders),
+        stringResource(Res.string.settings_actions_reminders_example),
+    )
+    ListServlet.NAME -> ActionPresentation(
+        Icons.AutoMirrored.Filled.FormatListBulleted,
+        stringResource(Res.string.settings_actions_lists),
+        stringResource(Res.string.settings_actions_lists_example),
     )
     CalendarServlet.NAME -> ActionPresentation(
         Icons.Default.CalendarMonth,
-        "Calendar",
-        "“Create new event - lunch with Sarah at noon on Friday” → create event on phone calendar",
+        stringResource(Res.string.settings_actions_calendar),
+        stringResource(Res.string.settings_actions_calendar_example),
     )
     ClockServlet.name -> ActionPresentation(
         Icons.Default.Alarm,
-        "Timers & Alarms",
-        "“Set an alarm for 7:30” → alarm on this phone",
+        stringResource(Res.string.settings_actions_timers_alarms),
+        stringResource(Res.string.settings_actions_timers_alarms_example),
     )
     MessagingServlet.name -> ActionPresentation(
         Icons.AutoMirrored.Filled.Chat,
-        "Beeper Messaging",
-        "“Tell Jake I’m running late” → message to an approved contact",
+        stringResource(Res.string.settings_actions_beeper_messaging),
+        stringResource(Res.string.settings_actions_beeper_messaging_example),
     )
-    else -> ActionPresentation(Icons.Default.Extension, action.title, "")
+    NotificationReplyServlet.NAME -> ActionPresentation(
+        Icons.AutoMirrored.Filled.Reply,
+        stringResource(Res.string.settings_actions_notification_reply),
+        stringResource(Res.string.settings_actions_notification_reply_example),
+    )
+    BugReportServlet.NAME -> ActionPresentation(
+        Icons.Default.BugReport,
+        stringResource(Res.string.settings_actions_bug_reports),
+        stringResource(Res.string.settings_actions_bug_reports_example),
+    )
+    else -> ActionPresentation(Icons.Default.Power, action.title, "")
 }
 
+@Composable
 private fun presentationFor(server: HttpMcpServerEntity) = ActionPresentation(
     Icons.Default.Dns,
     server.cachedTitle.ifBlank { server.name },
-    "MCP Server",
+    stringResource(Res.string.settings_actions_mcp_server),
 )
 
-internal fun grantLabel(grant: PluginGrant): String = when (grant) {
-    PluginGrant.Actions -> "Use actions"
-    PluginGrant.Sources -> "Use data sources"
-}
-
-private fun grantNoun(grant: PluginGrant, count: Int): String = when (grant) {
-    PluginGrant.Actions -> if (count == 1) "action" else "actions"
-    PluginGrant.Sources -> if (count == 1) "data source" else "data sources"
+internal fun grantLabel(grant: PluginGrant): StringResource = when (grant) {
+    PluginGrant.Actions -> Res.string.settings_actions_grant_actions
+    PluginGrant.Sources -> Res.string.settings_actions_grant_sources
 }
 
 /** Collapsed-row summary, e.g. "2 actions · 1 data source". */
+@Composable
 internal fun pluginSummary(plugin: IndexPlugin): String =
-    plugin.grants.entries.joinToString(" · ") { (grant, state) ->
-        "${state.names.size} ${grantNoun(grant, state.names.size)}"
+    pluginGrantCounts(plugin).map { (plural, count) -> pluralStringResource(plural, count, count) }.joinToString(" · ")
+
+internal fun pluginGrantCounts(plugin: IndexPlugin): List<Pair<PluralStringResource, Int>> =
+    plugin.grants.entries.map { (grant, state) ->
+        when (grant) {
+            PluginGrant.Actions -> Res.plurals.settings_actions_plugin_actions_count
+            PluginGrant.Sources -> Res.plurals.settings_actions_plugin_sources_count
+        } to state.names.size
     }
 
 /** The parent checkbox reflects every grant, allowed or not by the user. */
@@ -267,81 +326,78 @@ internal fun pluginToggleChanges(plugin: IndexPlugin): List<Pair<PluginGrant, Bo
         .map { it to target }
 }
 
-private enum class ActionsSheet { CaptureType, NoteDestination, ReminderDestination }
+private enum class ActionsSheet { CaptureType, NoteDestination, ReminderDestination, ListDestination }
 internal enum class ActionsDialog {
     AddServer, Sideload, Notion, NotionPage, GoogleTasks, Obsidian, Tasker, PhoneCalendar,
-    TargetCalendar,
+    TargetCalendar, SavedPlaces,
 }
 
 @Composable
-fun IndexActionsSection(
+internal fun IndexActionsSection(
+    agentReachable: Boolean,
     actions: List<IndexAction>,
     plugins: List<IndexPlugin>,
     httpMcpServers: List<HttpMcpServerEntity>,
     httpMcpDisabledReason: String?,
-    availableNoteProviders: List<IntegrationProvider>,
-    availableReminderProviders: List<IntegrationProvider>,
-    configurablePlugins: Set<Uuid>,
+    captureType: DefaultCaptureType,
+    noteProvider: IntegrationProvider,
+    reminderProvider: IntegrationProvider,
+    listProvider: IntegrationProvider,
+    approvedContactCount: Int,
+    noteDestinations: List<DestinationItem>,
+    reminderDestinations: List<DestinationItem>,
+    listDestinations: List<DestinationItem>,
+    lockerPlugins: Set<Uuid>,
     onSetActionEnabled: (name: String, enabled: Boolean) -> Unit,
     onSetPluginGrantEnabled: (uuid: Uuid, grant: PluginGrant, enabled: Boolean) -> Unit,
     onSetHttpServerEnabled: (server: HttpMcpServerEntity, enabled: Boolean) -> Unit,
     onSaveHttpServer: (server: HttpMcpServerEntity) -> Unit,
     onDeleteHttpServer: (server: HttpMcpServerEntity) -> Unit,
+    onSetCaptureType: (DefaultCaptureType) -> Unit,
+    onSelectNoteProvider: (IntegrationProvider) -> Unit,
+    onSelectReminderProvider: (IntegrationProvider) -> Unit,
+    onSelectListProvider: (IntegrationProvider) -> Unit,
+    onNoteConnectStarted: (providerId: String) -> Unit,
+    onReminderConnectStarted: (providerId: String) -> Unit,
+    onListConnectStarted: (providerId: String) -> Unit,
+    onReviewInstall: suspend (StorePlugin) -> InstallReview?,
+    onInstallStorePlugin: suspend (StorePlugin, granted: Map<String, Boolean?>) -> Boolean,
     onAddIntegration: () -> Unit,
     onConfigurePlugin: (uuid: Uuid, title: String) -> Unit,
+    onOpenPluginPage: (uuid: Uuid) -> Unit,
     onOpenBeeperContacts: () -> Unit,
+    /** A null id creates a new place. */
+    onEditGeofenceLocation: (uuid: Uuid?) -> Unit,
     onGetMoreActions: () -> Unit,
+    /** Null where the user can't browse plugins yet, e.g. onboarding; a hint is shown instead. */
+    onGetMorePlugins: (() -> Unit)?,
     onProvidersChanged: () -> Unit,
     showHeader: Boolean = true,
 ) {
-    val gestureRouting = koinInject<GestureRoutingPreferences>()
-    val routes by gestureRouting.routes.collectAsState()
-    if (nothingRoutesToIndexAgent(routes)) {
+    if (!agentReachable) {
         NoIndexAgentCard()
         return
     }
 
-    val preferences = koinInject<Preferences>()
-    val providers = koinInject<IntegrationProviderRepository>()
     val colors = IndexTheme.colors
 
-    val captureType by preferences.defaultCaptureType.collectAsState()
-    val noteProvider by providers.selectedNoteProvider.collectAsState()
-    val reminderProvider by providers.selectedReminderProvider.collectAsState()
-    val approvedContacts by preferences.approvedBeeperContacts.collectAsState()
     var sheet by remember { mutableStateOf<ActionsSheet?>(null) }
     var dialog by remember { mutableStateOf<ActionsDialog?>(null) }
     var editingServer by remember { mutableStateOf<HttpMcpServerEntity?>(null) }
-    // Connecting from a destination sheet is a pick as well as a connect, but the connect dialogs
-    // only report dismissal, so the choice is applied once the provider shows up as available.
-    var pendingNoteConnect by remember { mutableStateOf<IntegrationProvider?>(null) }
-    var pendingReminderConnect by remember { mutableStateOf<IntegrationProvider?>(null) }
+    val installer = rememberStorePluginInstaller(onReviewInstall, onInstallStorePlugin, onConfigurePlugin)
     val closeConnectDialog = {
         dialog = null
         onProvidersChanged()
     }
 
-    LaunchedEffect(availableNoteProviders) {
-        pendingNoteConnect?.takeIf { it in availableNoteProviders }?.let {
-            providers.selectNoteProvider(it)
-            pendingNoteConnect = null
-        }
-    }
-    LaunchedEffect(availableReminderProviders) {
-        pendingReminderConnect?.takeIf { it in availableReminderProviders }?.let {
-            providers.selectReminderProvider(it)
-            pendingReminderConnect = null
-        }
-    }
-
     Column(modifier = Modifier.fillMaxWidth()) {
         if (showHeader) {
             SectionHeader(
-                title = "Index Agent",
+                title = stringResource(Res.string.settings_actions_header),
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 2.dp),
             )
             Text(
-                "Select what Index Agent can read and do.",
+                stringResource(Res.string.settings_actions_description),
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 color = colors.onSurfaceVariant,
@@ -349,7 +405,8 @@ fun IndexActionsSection(
             )
         }
         CaptureSentence(
-            typeLabel = captureTypeLabel(captureType),
+            template = stringResource(captureSentence(captureType)),
+            typeLabel = stringResource(captureTypeLabel(captureType)),
             destinationLabel = captureDestinationLabel(captureType, noteProvider, reminderProvider),
             onTypeClick = { sheet = ActionsSheet.CaptureType },
             onDestinationClick = {
@@ -364,18 +421,19 @@ fun IndexActionsSection(
                 enabled = action.enabled,
                 disabledReason = action.disabledReason,
                 presentation = presentationFor(action),
-                badge = contactsBadge(approvedContacts.size)
-                    .takeIf { action.name == MessagingServlet.name && approvedContacts.isNotEmpty() },
+                badge = contactsBadge(approvedContactCount)
+                    .takeIf { action.name == MessagingServlet.name && approvedContactCount > 0 },
                 destinationLabel = when (action.name) {
                     NoteServlet.NAME -> noteProvider.notesTitle
                     ReminderServlet.NAME -> reminderProvider.remindersTitle
+                    ListServlet.NAME -> listProvider.listsTitle
                     else -> null
                 },
                 onDestinationClick = {
-                    sheet = if (action.name == NoteServlet.NAME) {
-                        ActionsSheet.NoteDestination
-                    } else {
-                        ActionsSheet.ReminderDestination
+                    sheet = when (action.name) {
+                        NoteServlet.NAME -> ActionsSheet.NoteDestination
+                        ListServlet.NAME -> ActionsSheet.ListDestination
+                        else -> ActionsSheet.ReminderDestination
                     }
                 },
                 onSettings = when {
@@ -383,6 +441,9 @@ fun IndexActionsSection(
                     action.name == MessagingServlet.name -> onOpenBeeperContacts
                     action.name == CalendarServlet.NAME -> {
                         { dialog = ActionsDialog.TargetCalendar }
+                    }
+                    action.name == ReminderServlet.NAME && reminderProvider.storesItemsLocally -> {
+                        { dialog = ActionsDialog.SavedPlaces }
                     }
                     else -> null
                 },
@@ -393,8 +454,8 @@ fun IndexActionsSection(
         plugins.forEach { plugin ->
             PluginRow(
                 plugin = plugin,
-                onConfigure = if (plugin.pluginUuid in configurablePlugins) {
-                    { onConfigurePlugin(plugin.pluginUuid, plugin.title) }
+                onConfigure = if (plugin.pluginUuid in lockerPlugins) {
+                    { onOpenPluginPage(plugin.pluginUuid) }
                 } else {
                     null
                 },
@@ -419,10 +480,27 @@ fun IndexActionsSection(
         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         // The Actions store is future expansion and ships disabled.
         // GetMoreActionsRow(onClick = onGetMoreActions)
+        if (onGetMorePlugins != null) {
+            SectionActionRow(
+                icon = Icons.Default.Power,
+                title = stringResource(Res.string.settings_actions_add_plugin),
+                subtitle = stringResource(Res.string.settings_actions_add_plugin_browse),
+                enabled = true,
+                onClick = onGetMorePlugins,
+            )
+        } else {
+            SectionActionRow(
+                icon = Icons.Default.Power,
+                title = stringResource(Res.string.settings_actions_add_plugin),
+                subtitle = stringResource(Res.string.settings_actions_add_plugin_later),
+                enabled = false,
+                onClick = {},
+            )
+        }
         SectionActionRow(
             icon = Icons.Default.Dns,
-            title = "Add MCP server",
-            subtitle = httpMcpDisabledReason ?: "Connect a remote server over HTTP",
+            title = stringResource(Res.string.settings_actions_add_mcp_server),
+            subtitle = httpMcpDisabledReason ?: stringResource(Res.string.settings_actions_add_mcp_server_subtitle),
             enabled = httpMcpDisabledReason == null,
             onClick = { dialog = ActionsDialog.AddServer },
         )
@@ -440,66 +518,72 @@ fun IndexActionsSection(
         ActionsSheet.CaptureType -> CaptureTypeSheet(
             current = captureType,
             onSelect = {
-                preferences.setDefaultCaptureType(it)
+                onSetCaptureType(it)
                 sheet = null
             },
             onDismiss = { sheet = null },
         )
         ActionsSheet.NoteDestination -> DestinationSheet(
             icon = Icons.Default.EditNote,
-            title = "Where notes save",
-            options = noteDestOptions(
-                providers.providers(IntegrationSupport.Note),
-                availableNoteProviders,
-                configurablePlugins,
-            ),
+            title = stringResource(Res.string.settings_actions_where_notes_save),
+            items = noteDestinations,
+            hasDialog = { noteConfigureDialog(it) != null },
+            onGetMore = onGetMorePlugins,
             selected = noteProvider,
-            onSelect = {
-                pendingNoteConnect = null
-                providers.selectNoteProvider(it)
-            },
+            onSelect = onSelectNoteProvider,
             onConnect = { provider ->
-                pendingNoteConnect = provider
+                onNoteConnectStarted(provider.id)
                 when (provider) {
                     is PblPluginIntegrationProvider -> onConfigurePlugin(provider.pluginUuid, provider.title)
                     else -> noteConnectDialog(provider)?.let { dialog = it } ?: onAddIntegration()
                 }
             },
+            onInstall = { plugin ->
+                onNoteConnectStarted(PblPluginIntegrationProvider.idFor(plugin.pluginUuid))
+                installer.install(plugin)
+            },
             onConfigure = { provider ->
                 when (provider) {
-                    is PblPluginIntegrationProvider -> onConfigurePlugin(provider.pluginUuid, provider.title)
+                    is PblPluginIntegrationProvider -> onOpenPluginPage(provider.pluginUuid)
                     else -> noteConfigureDialog(provider)?.let { dialog = it }
                 }
             },
             onDismiss = { sheet = null },
         )
-        ActionsSheet.ReminderDestination -> DestinationSheet(
-            icon = Icons.Default.Checklist,
-            title = "Where reminders save",
-            options = reminderDestOptions(
-                providers.providers(IntegrationSupport.Reminder),
-                availableReminderProviders,
-                configurablePlugins,
-            ),
-            selected = reminderProvider,
-            onSelect = {
-                pendingReminderConnect = null
-                providers.selectReminderProvider(it)
-            },
-            onConnect = { provider ->
-                pendingReminderConnect = provider
-                when (provider) {
-                    is PblPluginIntegrationProvider -> onConfigurePlugin(provider.pluginUuid, provider.title)
-                    else -> reminderConnectDialog(provider)?.let { dialog = it } ?: onAddIntegration()
-                }
-            },
-            onConfigure = { provider ->
-                if (provider is PblPluginIntegrationProvider) onConfigurePlugin(provider.pluginUuid, provider.title)
-            },
-            onDismiss = { sheet = null },
-        )
+        // Lists are kept by the reminder providers, so both pick from and connect the same ones.
+        ActionsSheet.ReminderDestination, ActionsSheet.ListDestination -> {
+            val lists = sheet == ActionsSheet.ListDestination
+            val onConnectStarted = if (lists) onListConnectStarted else onReminderConnectStarted
+            DestinationSheet(
+                icon = if (lists) Icons.AutoMirrored.Filled.FormatListBulleted else Icons.Default.Checklist,
+                title = stringResource(
+                    if (lists) Res.string.settings_actions_where_lists_save else Res.string.settings_actions_where_reminders_save
+                ),
+                items = if (lists) listDestinations else reminderDestinations,
+                onGetMore = onGetMorePlugins,
+                selected = if (lists) listProvider else reminderProvider,
+                onSelect = if (lists) onSelectListProvider else onSelectReminderProvider,
+                onConnect = { provider ->
+                    onConnectStarted(provider.id)
+                    when (provider) {
+                        is PblPluginIntegrationProvider -> onConfigurePlugin(provider.pluginUuid, provider.title)
+                        else -> reminderConnectDialog(provider)?.let { dialog = it } ?: onAddIntegration()
+                    }
+                },
+                onInstall = { plugin ->
+                    onConnectStarted(PblPluginIntegrationProvider.idFor(plugin.pluginUuid))
+                    installer.install(plugin)
+                },
+                onConfigure = { provider ->
+                    if (provider is PblPluginIntegrationProvider) onOpenPluginPage(provider.pluginUuid)
+                },
+                onDismiss = { sheet = null },
+            )
+        }
         null -> {}
     }
+
+    installer.Dialogs()
 
     editingServer?.let { server ->
         HttpServerEditDialog(
@@ -537,6 +621,17 @@ fun IndexActionsSection(
             onConnected = { dialog = ActionsDialog.TargetCalendar },
         )
         ActionsDialog.TargetCalendar -> TargetCalendarDialog(onDismiss = { dialog = null })
+        ActionsDialog.SavedPlaces -> GeofenceLocationsListDialog(
+            onAdd = {
+                dialog = null
+                onEditGeofenceLocation(null)
+            },
+            onEdit = { uuid ->
+                dialog = null
+                onEditGeofenceLocation(uuid)
+            },
+            onDismissRequest = { dialog = null },
+        )
         null -> {}
     }
 }
@@ -544,6 +639,7 @@ fun IndexActionsSection(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CaptureSentence(
+    template: String,
     typeLabel: String,
     destinationLabel: String,
     onTypeClick: () -> Unit,
@@ -555,10 +651,17 @@ private fun CaptureSentence(
         verticalArrangement = Arrangement.spacedBy(4.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        SentenceText("Any unclear requests become a")
-        SentenceLink(typeLabel, onTypeClick)
-        SentenceText("in")
-        SentenceLink(destinationLabel, onDestinationClick)
+        var start = 0
+        for (match in Regex("%([12])\\\$s").findAll(template)) {
+            template.substring(start, match.range.first).trim().takeIf { it.isNotEmpty() }?.let { SentenceText(it) }
+            if (match.groupValues[1] == "1") {
+                SentenceLink(typeLabel, onTypeClick)
+            } else {
+                SentenceLink(destinationLabel, onDestinationClick)
+            }
+            start = match.range.last + 1
+        }
+        template.substring(start).trim().takeIf { it.isNotEmpty() }?.let { SentenceText(it) }
     }
 }
 
@@ -618,7 +721,7 @@ private fun ActionRow(
         },
         trailing = {
             if (onConnect != null) {
-                TextButton(onClick = onConnect) { Text("Connect") }
+                TextButton(onClick = onConnect) { Text(stringResource(UtilRes.string.connect)) }
             } else {
                 Checkbox(
                     checked = enabled,
@@ -647,7 +750,7 @@ private fun DestinationChip(label: String, interactive: Boolean, onClick: () -> 
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
-            "Saves to",
+            stringResource(Res.string.settings_actions_saves_to),
             fontSize = 12.sp,
             color = colors.onSurfaceVariant,
         )
@@ -681,7 +784,7 @@ private fun PluginRow(
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         AgentRow(
-            icon = Icons.Default.Extension,
+            icon = Icons.Default.Power,
             title = plugin.title,
             summary = pluginSummary(plugin),
             interactive = interactive,
@@ -704,7 +807,7 @@ private fun PluginRow(
             Column(modifier = Modifier.padding(bottom = 4.dp)) {
                 plugin.grants.forEach { (grant, state) ->
                     PluginGrantRow(
-                        label = grantLabel(grant),
+                        label = stringResource(grantLabel(grant)),
                         supporting = state.disabledReason ?: state.names.joinToString(", "),
                         checked = state.enabled,
                         interactive = state.disabledReason == null,
@@ -781,7 +884,7 @@ private fun AgentRow(
         }
         if (onSettings != null) {
             IconButton(onClick = onSettings) {
-                Icon(Icons.Default.Settings, contentDescription = "Settings")
+                Icon(Icons.Default.Settings, contentDescription = stringResource(UtilRes.string.settings))
             }
         }
         trailing()
@@ -800,7 +903,7 @@ private fun ConfigurePluginLink(onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            "Configure plugin",
+            stringResource(Res.string.settings_actions_configure_plugin),
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             color = colors.primary,
@@ -860,7 +963,7 @@ private fun PluginGrantRow(
                     )
                     Spacer(Modifier.width(ToggleButtonDefaults.IconSpacing))
                 }
-                Text("Denied")
+                Text(stringResource(Res.string.settings_actions_denied))
             }
             ToggleButton(
                 checked = checked,
@@ -877,7 +980,7 @@ private fun PluginGrantRow(
                     )
                     Spacer(Modifier.width(ToggleButtonDefaults.IconSpacing))
                 }
-                Text("Allowed")
+                Text(stringResource(Res.string.settings_actions_allowed))
             }
         }
     }
@@ -942,11 +1045,10 @@ private fun NoIndexAgentCard() {
             modifier = Modifier.size(20.dp),
         )
         Text(
-            buildAnnotatedString {
-                append("Nothing routes to the Index agent right now, so actions are off. Point a gesture at ")
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Hybrid Index agent") }
-                append(" above to turn them back on.")
-            },
+            boldPlaceholder(
+                Res.string.settings_actions_no_agent,
+                stringResource(Res.string.settings_gesture_dest_index_agent),
+            ),
             fontSize = 13.sp,
             lineHeight = 19.sp,
             color = colors.onSurfaceVariant,
@@ -966,13 +1068,13 @@ private fun CaptureTypeSheet(
         Column(modifier = Modifier.padding(bottom = 28.dp)) {
             Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
                 Text(
-                    "Any unclear requests become",
+                    stringResource(Res.string.settings_actions_capture_sheet_title),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     color = colors.onSurface,
                 )
                 Text(
-                    "Used when Index can't tell what you meant.",
+                    stringResource(Res.string.settings_actions_capture_sheet_subtitle),
                     fontSize = 12.sp,
                     color = colors.onSurfaceVariant,
                 )
@@ -983,10 +1085,10 @@ private fun CaptureTypeSheet(
                         DefaultCaptureType.Note -> Icons.Default.EditNote
                         DefaultCaptureType.Reminder -> Icons.Default.Checklist
                     },
-                    title = { Text(type.title) },
+                    title = { Text(stringResource(captureTypeTitle(type))) },
                     subtitle = when (type) {
-                        DefaultCaptureType.Note -> "A thought to keep, nothing to do"
-                        DefaultCaptureType.Reminder -> "Something you intend to do"
+                        DefaultCaptureType.Note -> stringResource(Res.string.settings_actions_capture_note_subtitle)
+                        DefaultCaptureType.Reminder -> stringResource(Res.string.settings_actions_capture_reminder_subtitle)
                     },
                     selected = type == current,
                     onClick = { onSelect(type) },
@@ -1057,16 +1159,16 @@ private fun SheetOptionRow(
 }
 
 @Composable
-private fun DestOptionTitle(option: DestOption) {
+private fun DestOptionTitle(title: String, plugin: Boolean) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(option.title)
+        Text(title)
         Spacer(Modifier.width(4.dp))
-        if (option.provider.isExternalPlugin) {
+        if (plugin) {
             Icon(
-                Icons.Default.Extension,
-                contentDescription = "Plugin",
+                Icons.Default.Power,
+                contentDescription = stringResource(Res.string.settings_actions_plugin),
                 modifier = Modifier.size(18.dp),
                 tint = IndexTheme.colors.onSurfaceVariant
             )
@@ -1079,16 +1181,24 @@ private fun DestOptionTitle(option: DestOption) {
 private fun DestinationSheet(
     icon: ImageVector,
     title: String,
-    options: List<DestOption>,
+    items: List<DestinationItem>,
+    onGetMore: (() -> Unit)?,
     selected: IntegrationProvider,
     onSelect: (IntegrationProvider) -> Unit,
     onConnect: (IntegrationProvider) -> Unit,
+    onInstall: (StorePlugin) -> Unit,
     onDismiss: () -> Unit,
     onConfigure: (IntegrationProvider) -> Unit = {},
+    /** Built-in providers whose settings open in a dialog rather than a locker page. */
+    hasDialog: (IntegrationProvider) -> Boolean = { false },
 ) {
     val colors = IndexTheme.colors
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.sheetSurface) {
-        Column(modifier = Modifier.padding(bottom = 28.dp)) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.sheetSurface,
+    ) {
+        Column {
             Row(
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1107,41 +1217,65 @@ private fun DestinationSheet(
                     color = colors.onSurface,
                 )
             }
-            options.forEach { option ->
+            items.forEach { item ->
+                val installed = item as? DestinationItem.Installed
+                val configurable = item.isConfigurable(hasDialog)
                 val connect = {
                     onDismiss()
-                    onConnect(option.provider)
-                }
-                val configure = {
-                    onDismiss()
-                    onConfigure(option.provider)
+                    when (item) {
+                        is DestinationItem.Installed -> onConnect(item.provider)
+                        is DestinationItem.InStore -> onInstall(item.plugin)
+                    }
                 }
                 SheetOptionRow(
-                    title = { DestOptionTitle(option) },
-                    subtitle = when {
-                        !option.connected -> "Not connected"
-                        option.configurable -> "Hold to reconfigure"
-                        else -> null
-                    },
-                    onLongClick = configure.takeIf { option.configurable },
-                    selected = option.provider == selected,
+                    title = { DestOptionTitle(item.title, plugin = item.isPlugin) },
+                    subtitle = item.rowSubtitle(configurable)?.let { stringResource(it) },
+                    onLongClick = installed?.takeIf { configurable }?.let { { onDismiss(); onConfigure(it.provider) } },
+                    selected = installed?.provider == selected,
                     onClick = {
-                        if (option.connected) {
-                            onSelect(option.provider)
+                        if (installed != null && installed.connected) {
+                            onSelect(installed.provider)
                             onDismiss()
                         } else {
                             connect()
                         }
                     },
                     trailing = {
-                        if (!option.connected) {
-                            TextButton(onClick = connect) { Text("Connect") }
+                        if (!item.isConnected) {
+                            TextButton(onClick = connect) { Text(stringResource(UtilRes.string.connect)) }
                         }
                     },
                 )
             }
+            if (onGetMore != null) {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onGetMore()
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text(stringResource(Res.string.settings_actions_get_more))
+                }
+            } else {
+                AddMoreLaterHint(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun AddMoreLaterHint(modifier: Modifier = Modifier) {
+    Text(
+        stringResource(Res.string.settings_actions_add_more_later),
+        fontSize = 13.sp,
+        color = IndexTheme.colors.onSurfaceVariant,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -1152,7 +1286,7 @@ private fun SideloadDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text("Sideload an action") },
         buttons = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(stringResource(UtilRes.string.cancel)) }
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1193,6 +1327,17 @@ private fun SideloadDialog(onDismiss: () -> Unit) {
                 )
             }
         }
+    }
+}
+
+/** [format]'s single `%1$s` placeholder, filled with [bold] in bold. */
+@Composable
+internal fun boldPlaceholder(format: StringResource, bold: String): AnnotatedString {
+    val text = stringResource(format, bold)
+    val start = text.indexOf(bold)
+    return buildAnnotatedString {
+        append(text)
+        if (start >= 0) addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, start + bold.length)
     }
 }
 

@@ -11,7 +11,7 @@ import kotlin.concurrent.atomics.AtomicBoolean
 // Once per run: the characteristic is a property of the watch firmware, and every reconnect would repeat it.
 private val noCharacteristicLogged = AtomicBoolean(false)
 
-class ConnectionParams(private val scope: ConnectionCoroutineScope) {
+internal class ConnectionParams(private val scope: ConnectionCoroutineScope) {
     private val logger = Logger.withTag("ConnectionParams")
 
     suspend fun subscribeAndConfigure(gattClient: ConnectedGattClient): Boolean {

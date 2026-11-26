@@ -6,12 +6,13 @@ import androidx.room.RewriteQueriesToDropUnusedColumns
 import androidx.room.Transaction
 import io.rebble.libpebblecommon.database.entity.LockerEntry
 import io.rebble.libpebblecommon.database.entity.LockerEntryDao
+import io.rebble.libpebblecommon.database.entity.LockerEntryEntity
 import io.rebble.libpebblecommon.locker.AppType
 import kotlinx.coroutines.flow.Flow
 import kotlin.uuid.Uuid
 
 @Dao
-interface LockerEntryRealDao : LockerEntryDao {
+internal interface LockerEntryRealDao : LockerEntryDao {
     @Query("""
         SELECT * FROM LockerEntryEntity
         WHERE deleted = 0
@@ -86,16 +87,34 @@ interface LockerEntryRealDao : LockerEntryDao {
     """)
     fun getEntriesFlow(ids: List<Uuid>): Flow<List<LockerEntry>>
 
+    @Query("""
+        UPDATE LockerEntryEntity
+        SET watchPermissions = :permissions, recordHashcode = :hashcode
+        WHERE id = :id AND watchPermissions != :permissions
+    """)
+    suspend fun updateWatchPermissions(id: Uuid, permissions: Int, hashcode: Int)
+
+    /** Apps missing from [permissions] have none. */
+    @Transaction
+    suspend fun syncWatchPermissions(permissions: Map<Uuid, Int>) {
+        getAll().forEach { entry ->
+            val bits = permissions[entry.id] ?: 0
+            if (entry.watchPermissions != bits) {
+                updateWatchPermissions(entry.id, bits, entry.copy(watchPermissions = bits).recordHashCode())
+            }
+        }
+    }
+
     @Transaction
     suspend fun insertOrReplaceAndOrder(entry: LockerEntry, syncLimit: Int) {
-        insertOrReplace(entry)
+        insertOrReplace(entry.asEntity())
         updateOrder(entry.type)
         updateSync(syncLimit)
     }
 
     @Transaction
     suspend fun insertOrReplaceAndOrder(entries: List<LockerEntry>, syncLimit: Int) {
-        insertOrReplace(entries)
+        insertOrReplaceAll(entries.map { it.asEntity() })
         AppType.entries.forEach {
             updateOrder(it.code)
         }
@@ -168,6 +187,12 @@ interface LockerEntryRealDao : LockerEntryDao {
             WHEN systemApp = 1 THEN 0
             WHEN type = 'plugin' THEN 0
             WHEN orderIndex < :syncLimit THEN 1
+            WHEN EXISTS (
+                SELECT 1 FROM WatchPrefItemEntity
+                WHERE WatchPrefItemEntity.id LIKE 'ql%'
+                AND WatchPrefItemEntity.value LIKE '%"enabled":true%'
+                AND WatchPrefItemEntity.value LIKE '%"' || LockerEntryEntity.id || '"%'
+            ) THEN 1
             ELSE 0
         END
     """)
@@ -203,3 +228,5 @@ interface LockerEntryRealDao : LockerEntryDao {
     """)
     fun getActiveWatchface(): Flow<LockerEntry?>
 }
+
+private fun LockerEntry.asEntity() = LockerEntryEntity(recordHashcode = recordHashCode(), deleted = false, record = this)

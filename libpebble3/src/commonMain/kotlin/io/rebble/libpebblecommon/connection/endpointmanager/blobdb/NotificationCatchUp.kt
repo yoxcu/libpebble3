@@ -14,14 +14,14 @@ import kotlin.time.Instant
  * connection, how old a notification BlobDB may still send.
  *
  * The notification DB is `onlyInsertAfter`: upstream sends only notifications created after this
- * connection's sync started, so a reconnect never floods the watch — and everything posted while the
+ * connection began, so a reconnect never floods the watch — and everything posted while the
  * watch was away is silently never delivered. With a non-zero
  * [io.rebble.libpebblecommon.NotificationConfig.missedNotificationCatchUpMs] a (re)connecting watch also
  * gets the ones it has not received that are at most that old, but never ones created before
  *  - libpebble started (this object is created with WatchManager), so a previous run's backlog stays put;
  *  - the watch's last *fresh start* in this process — its first connection after pairing, or an
  *    unfaithful watch — where BlobDB wipes the watch's databases and the watch starts clean. That
- *    connection itself only gets what was created since it began (upstream: since its sync started).
+ *    connection itself only gets what was created since it began (as upstream does).
  *
  * Time the host kept the watches disconnected on purpose ([pauseStarted]/[pauseEnded], the WatchManager
  * hold) doesn't count towards the window: after a night's pause the watch gets everything posted during
@@ -32,7 +32,7 @@ import kotlin.time.Instant
  * retried while it is inside the window. Each watch catches up on its own, so a watch switched to also
  * gets what another watch already showed inside the window. `0` is exactly upstream.
  */
-class NotificationCatchUp(
+internal class NotificationCatchUp(
     timeProvider: TimeProvider,
     private val notificationConfigFlow: NotificationConfigFlow,
 ) {

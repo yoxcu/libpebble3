@@ -30,7 +30,7 @@ import kotlin.time.Duration.Companion.seconds
  * [backlog] is the second, weaker channel: records still to sync that a suspend need not wait for (pins,
  * weather, apps, settings), for a host that wants a bulk sync finished before it pauses the link on purpose.
  */
-class WatchLinkActivity {
+internal class WatchLinkActivity {
     private val logger = Logger.withTag("WatchLinkActivity")
     private val _pending = MutableStateFlow<Map<String, Int>>(emptyMap())
 

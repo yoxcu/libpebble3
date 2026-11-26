@@ -1,11 +1,10 @@
 package coredevices.ring.agent.pebble_plugin
 
-import coredevices.analytics.HEARTBEAT_COUNTER_PLUGIN_INVOCATIONS
 import coredevices.mcp.SessionContext
 import coredevices.mcp.data.SemanticResult
-import coredevices.ring.agent.RecordingCoreAnalytics
 import io.rebble.libpebblecommon.plugin.ActionDeclaration
 import io.rebble.libpebblecommon.plugin.ActionResult
+import io.rebble.libpebblecommon.plugin.PluginCaller
 import io.rebble.libpebblecommon.plugin.PluginErrors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
@@ -43,8 +42,8 @@ private val createNote = ActionDeclaration(name = "create_note")
 
 private val context = SessionContext(timeBase = null, userMessageText = CompletableDeferred(null))
 
-private fun integrationFor(plugin: FakePlugin, analytics: RecordingCoreAnalytics = RecordingCoreAnalytics()) =
-    PblPluginMcpIntegration(plugin, analytics)
+private fun integrationFor(plugin: FakePlugin, calls: FakePlugins = FakePlugins()) =
+    PblPluginMcpIntegration(calls.install(plugin), calls)
 
 class PblPluginMcpIntegrationTest {
 
@@ -88,6 +87,19 @@ class PblPluginMcpIntegrationTest {
     }
 
     @Test
+    fun toolRequiresConfirmationWhenItsActionDoes() = runTest {
+        val tools = integrationFor(FakePlugin(listOf(next, clearQueue))).listTools()
+
+        assertEquals(listOf(false, true), tools.map { it.requiresConfirmation })
+    }
+
+    @Test
+    fun onlyADestructiveActionIsAnnotatedAsDestructive() {
+        assertEquals(true, clearQueue.toToolDefinition().annotations?.destructiveHint)
+        assertEquals(null, next.toToolDefinition().annotations)
+    }
+
+    @Test
     fun callingAToolInvokesTheActionWithItsArguments() = runTest {
         val plugin = FakePlugin(listOf(setPlaying))
         val tool = integrationFor(plugin).listTools().single()
@@ -125,6 +137,119 @@ class PblPluginMcpIntegrationTest {
     }
 
     @Test
+    fun failureWithoutCodeOrMessageFallsBackToItsTextThenError() = runTest {
+        val withText = FakePlugin(listOf(next), result = ActionResult(ok = false, text = "Nothing is playing"))
+        val bare = FakePlugin(listOf(next), result = ActionResult(ok = false))
+
+        assertEquals("Nothing is playing", integrationFor(withText).callTool("next", emptyMap(), context).resultString)
+        assertEquals("Error", integrationFor(bare).callTool("next", emptyMap(), context).resultString)
+    }
+
+    private suspend fun semanticResultFor(result: ActionResult): SemanticResult? =
+        integrationFor(FakePlugin(listOf(next), result = result))
+            .callTool("next", emptyMap(), context)
+            .semanticResult
+
+    @Test
+    fun successWithoutASemanticResultIsAGenericSuccess() = runTest {
+        assertIs<SemanticResult.GenericSuccess>(semanticResultFor(ActionResult(ok = true)))
+    }
+
+    @Test
+    fun pluginSemanticResultIsPassedThrough() = runTest {
+        val result = integrationFor(
+            FakePlugin(
+                actions = listOf(next),
+                result = ActionResult(
+                    ok = true,
+                    text = "Sent",
+                    semanticResult = """{"type":"MessageSent","recipientName":"Sam","text":"On my way"}""",
+                ),
+            )
+        ).callTool("next", emptyMap(), context)
+
+        assertEquals("Sent", result.resultString)
+        assertEquals(
+            SemanticResult.MessageSent(recipientName = "Sam", text = "On my way"),
+            result.semanticResult,
+        )
+    }
+
+    @Test
+    fun pluginSemanticResultTypeMayBeCapsSnakeCase() = runTest {
+        val messageSent = semanticResultFor(
+            ActionResult(ok = true, semanticResult = """{"type":"MESSAGE_SENT","recipientName":"Sam"}""")
+        )
+        val supportingData = semanticResultFor(
+            ActionResult(ok = true, semanticResult = """{"summary":"3 tracks","type":"SUPPORTING_DATA"}""")
+        )
+
+        assertEquals(SemanticResult.MessageSent(recipientName = "Sam"), messageSent)
+        assertEquals(SemanticResult.SupportingData(summary = "3 tracks"), supportingData)
+    }
+
+    @Test
+    fun unknownKeysInAPluginSemanticResultAreIgnored() = runTest {
+        val semanticResult = semanticResultFor(
+            ActionResult(
+                ok = true,
+                semanticResult = """{"type":"SupportingData","summary":"3 tracks","extra":1}""",
+            )
+        )
+
+        assertEquals(SemanticResult.SupportingData(summary = "3 tracks"), semanticResult)
+    }
+
+    @Test
+    fun disallowedPluginSemanticResultFallsBackToGenericSuccess() = runTest {
+        val disallowed = listOf(
+            """{"type":"UserDenied"}""",
+            """{"type":"USER_DENIED"}""",
+            """{"type":"RequiresConfirmation","integrationName":"Music","toolName":"next","arguments":{},"destructive":false}""",
+            """{"type":"ValidationFailure","integrationName":"Music","toolName":"next","arguments":{},"probabilityValid":0.1}""",
+        )
+
+        disallowed.forEach {
+            assertIs<SemanticResult.GenericSuccess>(
+                semanticResultFor(ActionResult(ok = true, semanticResult = it)),
+                it,
+            )
+        }
+    }
+
+    @Test
+    fun undecodablePluginSemanticResultFallsBackToGenericSuccess() = runTest {
+        val undecodable = listOf(
+            "not json",
+            """{"type":"NoSuchResult"}""",
+            """{"type":"NO_SUCH_RESULT"}""",
+            """{"type":"message_sent","recipientName":"Sam"}""",
+            """{"type":7}""",
+            """[]""",
+            """{"type":"MessageSent"}""",
+            """{"recipientName":"Sam"}""",
+        )
+
+        undecodable.forEach {
+            assertIs<SemanticResult.GenericSuccess>(
+                semanticResultFor(ActionResult(ok = true, semanticResult = it)),
+                it,
+            )
+        }
+    }
+
+    @Test
+    fun failedActionIgnoresThePluginSemanticResult() = runTest {
+        val semanticResult = semanticResultFor(
+            ActionResult.error(PluginErrors.INVALID_ARGS, "bad")
+                .copy(semanticResult = """{"type":"GenericSuccess"}""")
+        )
+
+        val failure = assertIs<SemanticResult.GenericFailure>(semanticResult)
+        assertEquals("bad", failure.userErrorMessage)
+    }
+
+    @Test
     fun actionRequiringConfirmationIsNotInvokedUntilTheUserConfirms() = runTest {
         val plugin = FakePlugin(listOf(clearQueue))
         val integration = integrationFor(plugin)
@@ -148,15 +273,10 @@ class PblPluginMcpIntegrationTest {
     }
 
     @Test
-    fun invocationsAreCountedForTheHeartbeat() = runTest {
-        val analytics = RecordingCoreAnalytics()
-        val integration = integrationFor(FakePlugin(listOf(next, clearQueue)), analytics)
+    fun invokesAsTheHostSoItMayPrompt() = runTest {
+        val calls = FakePlugins()
+        integrationFor(FakePlugin(listOf(next)), calls).callTool("next", emptyMap(), context)
 
-        integration.callTool("next", emptyMap(), context)
-        integration.callTool("next", emptyMap(), context)
-        integration.callTool("clear_queue", emptyMap(), context)
-        integration.callTool("missing", emptyMap(), context)
-
-        assertEquals(mapOf(HEARTBEAT_COUNTER_PLUGIN_INVOCATIONS to 2), analytics.counters)
+        assertEquals(listOf<PluginCaller>(PluginCaller.Host()), calls.callers)
     }
 }

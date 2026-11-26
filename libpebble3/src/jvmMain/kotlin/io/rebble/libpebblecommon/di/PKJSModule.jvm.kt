@@ -6,12 +6,13 @@ import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
-actual val pkjsPlatformModule: Module = module {
+/** As androidMain's, with [GraalJsRunner] for `WebViewJsRunner` (no `libPebble`: nothing on JVM reads it). */
+internal actual val pkjsPlatformModule: Module = module {
     factory { params ->
         GraalJsRunner(
             appContext = get(),
-            libPebble = get(),
             jsTokenUtil = get(),
+
             device = params.get(),
             scope = params.get(),
             appInfo = params.get(),
@@ -24,7 +25,9 @@ actual val pkjsPlatformModule: Module = module {
             notificationConfigFlow = get(),
             pluginRegistry = get(),
             permissions = get(),
-            runningApps = get(),
+            pluginClient = get(),
+            dataUsage = get(),
+            httpClient = get(),
         )
     } bind JsRunner::class
 }

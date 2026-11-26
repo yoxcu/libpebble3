@@ -7,6 +7,8 @@ import com.juul.kable.Peripheral
 import io.rebble.libpebblecommon.connection.PebbleBleIdentifier
 import io.rebble.libpebblecommon.connection.PlatformIdentifier
 import io.rebble.libpebblecommon.connection.bt.ble.BlePlatformConfig
+import io.rebble.libpebblecommon.connection.bt.ble.pebble.LEConstants.DEFAULT_MTU
+import io.rebble.libpebblecommon.connection.bt.ble.pebble.LEConstants.TARGET_MTU
 import io.rebble.libpebblecommon.connection.bt.ble.transport.GattConnector
 import io.rebble.libpebblecommon.di.ConnectionCoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -15,15 +17,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.seconds
 
-actual fun peripheralFromIdentifier(
+internal actual fun peripheralFromIdentifier(
     identifier: PebbleBleIdentifier,
     name: String,
     autoConnect: Boolean,
 ): Peripheral? = Peripheral(identifier.macAddress) {
     autoConnectIf { autoConnect }
+    mtu = TARGET_MTU
 }
 
-actual fun createBlePlatformIdentifier(
+internal actual fun createBlePlatformIdentifier(
     identifier: PebbleBleIdentifier,
     name: String,
     autoConnect: Boolean,
@@ -32,16 +35,17 @@ actual fun createBlePlatformIdentifier(
         PlatformIdentifier.BlePlatformIdentifier(it, autoConnect)
     }
 
-actual fun platformGattConnector(
+internal actual fun platformGattConnector(
     identifier: PebbleBleIdentifier,
     blePlatformIdentifier: PlatformIdentifier.BlePlatformIdentifier,
     scope: ConnectionCoroutineScope,
     blePlatformConfig: BlePlatformConfig,
 ): GattConnector = KableGattConnector(identifier, blePlatformIdentifier, scope, blePlatformConfig)
 
-actual suspend fun Peripheral.requestMtuNative(mtu: Int): Int {
+// Kable negotiates the MTU (TARGET_MTU) while connecting; this only reports the result.
+internal actual suspend fun Peripheral.requestMtuNative(mtu: Int): Int {
     if (this is AndroidPeripheral) {
-        return this.requestMtu(mtu)
+        return this.mtu.value ?: DEFAULT_MTU
     }
     throw IllegalStateException("Not an AndroidPeripheral")
 }
@@ -50,7 +54,7 @@ private val LOG_TAG = "Peripheral.refreshServicesNative"
 private val REDISCOVER_TIMEOUT = 10.seconds
 private const val KABLE_ON_SERVICE_CHANGED_CLASS = "com.juul.kable.gatt.OnServiceChanged"
 
-actual suspend fun Peripheral.refreshServicesNative(): Boolean {
+internal actual suspend fun Peripheral.refreshServicesNative(): Boolean {
     val logger = Logger.withTag(LOG_TAG)
     if (this !is AndroidPeripheral) {
         logger.w("Not an AndroidPeripheral, skipping refresh")

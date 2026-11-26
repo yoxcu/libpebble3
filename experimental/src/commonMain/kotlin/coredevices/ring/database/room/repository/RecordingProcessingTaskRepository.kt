@@ -18,6 +18,9 @@ class RecordingProcessingTaskRepository(
     suspend fun getLatestButtonSequenceForTransfer(transferId: Long): String? =
         dao.getLatestButtonSequenceForTransfer(transferId)
 
+    suspend fun getTextButtonSequence(recordingId: Long): String? =
+        dao.getTextButtonSequence(recordingId)
+
     private fun RecordingProcessingTask.toEntity(): RecordingProcessingTaskEntity {
         when (task) {
             is ProcessingTask.AudioRecording -> {
@@ -59,7 +62,7 @@ class RecordingProcessingTaskRepository(
                     status = status,
                     lastSuccessfulStage = lastSuccessfulStage,
                     type = RecordingProcessingTaskType.TextRecording,
-                    buttonSequence = null,
+                    buttonSequence = task.buttonSequence,
                     transferId = null,
                     fileId = null,
                     transcription = task.transcription,
@@ -110,6 +113,7 @@ class RecordingProcessingTaskRepository(
                     lastSuccessfulStage = lastSuccessfulStage,
                     task = ProcessingTask.TextRecording(
                         transcription = transcription ?: error("transcription is null for TextRecording task"),
+                        buttonSequence = buttonSequence,
                         created = created,
                     ),
                 )

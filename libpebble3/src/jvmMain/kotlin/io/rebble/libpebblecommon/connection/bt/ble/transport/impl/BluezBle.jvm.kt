@@ -113,7 +113,7 @@ private fun findAdapterPath(conn: DBusConnection): String? = try {
  * ManufacturerData/RSSI — robust against signal-delivery timing, and works on musl systems where the
  * btleplug native lib is unavailable.
  */
-class BluezBleScanner : BleScanner {
+internal class BluezBleScanner : BleScanner {
     private companion object {
         // One process-lifetime D-Bus connection for discovery, reused across scan cycles and never
         // disconnected. When a discovery client disconnects, BlueZ removes the *temporary* device
@@ -236,7 +236,7 @@ class BluezBleScanner : BleScanner {
  * the LE connection via org.bluez.Device1.Connect() and waits for ServicesResolved before handing
  * back a [BluezConnectedGattClient].
  */
-class BluezGattConnector(
+internal class BluezGattConnector(
     private val identifier: PebbleBleIdentifier,
     private val scope: ConnectionCoroutineScope,
 ) : GattConnector {

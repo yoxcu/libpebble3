@@ -9,7 +9,7 @@ import java.io.File
 // '/' and '{}"' would otherwise spawn phantom nested directories and break the file open. Reduce each
 // path component to a safe single segment, and make sure the temp directory exists before returning
 // the path (the kotlinx-io sink does not create missing parents).
-actual fun getTempFilePath(appContext: AppContext, name: String, subdir: String?): Path {
+public actual fun getTempFilePath(appContext: AppContext, name: String, subdir: String?): Path {
     val base = File(System.getProperty("java.io.tmpdir"), "stoandl")
     val dir = if (subdir != null) File(base, sanitizeSegment(subdir)) else base
     dir.mkdirs()

@@ -14,14 +14,14 @@ import kotlinx.coroutines.flow.Flow
 // bleConfigFlow (filterScanResultsByUuid) isn't consulted. The createKableAdvertisementsFlow()/
 // asPebbleBleIdentifier() actuals below only exist to satisfy the multiplatform expect
 // declarations; they're unused on JVM.
-actual fun kableBleScanner(bleConfigFlow: BleConfigFlow): BleScanner = BluezBleScanner()
+internal actual fun kableBleScanner(bleConfigFlow: BleConfigFlow): BleScanner = BluezBleScanner()
 
 internal actual fun createKableAdvertisementsFlow(bleConfig: BleConfig): Flow<Advertisement> =
     Scanner { }.advertisements
 
-actual fun Identifier.asPebbleBleIdentifier(): PebbleBleIdentifier =
+internal actual fun Identifier.asPebbleBleIdentifier(): PebbleBleIdentifier =
     PebbleBleIdentifier(toString()).also { it.kableIdentifier = this }
 
-actual fun configureKableCentral(stateRestoration: Boolean) {
+internal actual fun configureKableCentral(stateRestoration: Boolean) {
     // No-op: CoreBluetooth state restoration is iOS-only.
 }

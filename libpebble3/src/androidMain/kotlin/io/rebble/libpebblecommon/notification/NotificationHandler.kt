@@ -44,6 +44,7 @@ import io.rebble.libpebblecommon.util.obfuscate
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.launchIn
@@ -53,7 +54,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
-class NotificationHandler(
+internal class NotificationHandler(
     private val notificationProcessors: Set<NotificationProcessor>,
     private val notificationAppDao: NotificationAppRealDao,
     private val libPebbleCoroutineScope: LibPebbleCoroutineScope,
@@ -71,22 +72,23 @@ class NotificationHandler(
 
     private val verboseLogging: Boolean = true
     private val inflightNotifications = ConcurrentHashMap<String, LibPebbleNotification>()
-    val notificationSendQueue = Channel<LibPebbleNotification>(Channel.BUFFERED)
-    val notificationDeleteQueue = Channel<Uuid>(Channel.BUFFERED)
+    val notificationSendQueue: Channel<LibPebbleNotification> = Channel<LibPebbleNotification>(Channel.BUFFERED)
+    val notificationDeleteQueue: Channel<Uuid> = Channel<Uuid>(Channel.BUFFERED)
     private val notificationsToProcess = Channel<NotificationToProcess>(Channel.BUFFERED)
     private val _notificationServiceBound = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val notificationServiceBound = _notificationServiceBound.asSharedFlow()
+    val notificationServiceBound: SharedFlow<Unit> = _notificationServiceBound.asSharedFlow()
     private var activeNotifications: () -> List<StatusBarNotification>? = { null }
 
     private data class NotificationToProcess(
         val sbn: StatusBarNotification,
+        val silent: Boolean,
         val isSummaryRecheck: Boolean = false,
     )
 
     fun init(activeNotifications: () -> List<StatusBarNotification>?) {
         this.activeNotifications = activeNotifications
         notificationsToProcess.consumeAsFlow().onEach {
-            val notification = processNotification(it.sbn, it.isSummaryRecheck) ?: return@onEach
+            val notification = processNotification(it.sbn, it.silent, it.isSummaryRecheck) ?: return@onEach
             sendNotification(notification)
         }.launchIn(libPebbleCoroutineScope)
     }
@@ -108,12 +110,12 @@ class NotificationHandler(
         }
     }
 
-    private val _channelChanged = MutableSharedFlow<Unit>()
-    val channelChanged = _channelChanged.asSharedFlow()
+    private val _channelChanged = MutableSharedFlow<String>()
+    val channelChanged: SharedFlow<String> = _channelChanged.asSharedFlow()
 
-    fun onChannelChanged() {
+    fun onChannelChanged(packageName: String) {
         libPebbleCoroutineScope.launch {
-            _channelChanged.emit(Unit)
+            _channelChanged.emit(packageName)
         }
     }
 
@@ -130,6 +132,7 @@ class NotificationHandler(
 
     private suspend fun processNotification(
         sbn: StatusBarNotification,
+        silent: Boolean,
         isSummaryRecheck: Boolean,
     ): LibPebbleNotification? {
         // Don't even check (or persist) ongoing notifications
@@ -149,7 +152,7 @@ class NotificationHandler(
                 }
                 libPebbleCoroutineScope.launch {
                     delay(GROUP_SUMMARY_RECHECK_DELAY)
-                    notificationsToProcess.trySend(NotificationToProcess(sbn, isSummaryRecheck = true)).also {
+                    notificationsToProcess.trySend(NotificationToProcess(sbn, silent, isSummaryRecheck = true)).also {
                         if (it.isFailure) {
                             logger.w { "Couldn't write summary recheck to processing queue" }
                         }
@@ -209,7 +212,7 @@ class NotificationHandler(
             sbn.dump(result)
         }
         val notification = when (result) {
-            is NotificationResult.Extracted -> result.notification
+            is NotificationResult.Extracted -> result.notification.copy(silent = silent)
             NotificationResult.NotProcessed -> {
                 verboseLog {
                     "Ignoring notification from ${sbn.packageName.obfuscate(privateLogger)} (not extracted)"
@@ -360,9 +363,9 @@ class NotificationHandler(
         }
     }
 
-    fun handleNotificationPosted(sbn: StatusBarNotification) {
+    fun handleNotificationPosted(sbn: StatusBarNotification, silent: Boolean) {
         logger.d { "onNotificationPosted(${sbn.packageName.obfuscate(privateLogger)})  ($this)" }
-        notificationsToProcess.trySend(NotificationToProcess(sbn)).also {
+        notificationsToProcess.trySend(NotificationToProcess(sbn, silent)).also {
             if (it.isFailure) {
                 logger.w { "Couldn't write notification to processing queue" }
             }
@@ -548,26 +551,26 @@ internal fun summaryStillNeeded(
     return active.none { it.groupKey == summaryGroupKey && !it.isGroupSummary }
 }
 
-fun Notification.isGroupSummary(): Boolean = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
-fun Notification.isLocalOnly(): Boolean = (flags and Notification.FLAG_LOCAL_ONLY) != 0
-fun RemoteInput.dumpDataOnly(): Boolean? {
+internal fun Notification.isGroupSummary(): Boolean = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+internal fun Notification.isLocalOnly(): Boolean = (flags and Notification.FLAG_LOCAL_ONLY) != 0
+internal fun RemoteInput.dumpDataOnly(): Boolean? {
     return isDataOnly
 }
 
-fun Person.dump(privateLogger: PrivateLogger): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+internal fun Person.dump(privateLogger: PrivateLogger): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
     "[Person: ${privateLogger.obfuscate(name)} / ${privateLogger.obfuscate(uri)} / $key]"
 } else ""
 
-fun Notification.people(): List<Person> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+internal fun Notification.people(): List<Person> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
     extras.getParcelableArrayList<Person>("android.people.list")?.toList() ?: emptyList()
 } else emptyList()
 
-fun Notification.vibrationPattern(): List<UInt>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+internal fun Notification.vibrationPattern(): List<UInt>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
     extras.getIntArray("android.vibrationPattern.list")?.toList()?.map(Int::toUInt)
 } else null
 
-fun Notification.messagingUser(): Person? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+internal fun Notification.messagingUser(): Person? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
     extras.getParcelable("android.messagingUser")
 } else null
 
-fun Action.showsUserInterface(): Boolean = extras.getBoolean(ACTION_KEY_SHOWS_USER_INTERFACE, false)
+internal fun Action.showsUserInterface(): Boolean = extras.getBoolean(ACTION_KEY_SHOWS_USER_INTERFACE, false)

@@ -2,6 +2,7 @@ package coredevices.ring.bugreport
 
 import coredevices.ring.agent.IndexActionsRepository
 import coredevices.ring.agent.integrations.providers.IntegrationProviderRepository
+import coredevices.ring.agent.integrations.providers.IntegrationSupport
 import coredevices.ring.database.Preferences
 import coredevices.ring.database.room.repository.McpServerRepository
 import coredevices.ring.external.indexwebhook.IndexWebhookPreferences
@@ -30,13 +31,14 @@ class IndexSettingsSummary(
         appendLine("Index Settings")
 
         appendLine("Ring button:")
+        val agentTitles = providers.providers(IntegrationSupport.Agent).associate { it.id to it.title }
         RingGesture.entries.forEach { gesture ->
-            appendLine("  ${gesture.gestureLabel}: ${gestureRouting.destinationFor(gesture).tileLabel}")
+            appendLine("  ${gesture.gestureLabel}: ${gestureRouting.destinationFor(gesture).tileLabel(agentTitles)}")
         }
 
         val webhooks = RingGesture.entries.mapNotNull { gesture ->
             webhookPreferences.configFor(gesture).takeIf { it.isActive }?.let { config ->
-                "${gesture.gestureLabel} -> ${hostOf(config.url)} (${config.payloadMode})"
+                "${gesture.gestureLabel} -> ${hostOf(config.url)} (${config.payloadMode}${if (config.sendJson) ", JSON" else ""})"
             }
         }
         appendLine("Webhooks: ${webhooks.ifEmpty { listOf("none") }.joinToString("; ")}")
@@ -51,6 +53,7 @@ class IndexSettingsSummary(
 
         appendLine("Notes save to: ${providers.selectedNoteProvider.value.notesTitle}")
         appendLine("Reminders save to: ${providers.selectedReminderProvider.value.remindersTitle}")
+        appendLine("List items save to: ${providers.selectedListProvider.value.listsTitle}")
         appendLine("Unclear requests become: ${preferences.defaultCaptureType.value}")
         appendLine("Phone calendar connected: ${preferences.phoneCalendarEnabled.value}")
 

@@ -59,7 +59,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
-data class BlobDbDaos(
+internal data class BlobDbDaos(
     private val lockerEntryDao: LockerEntryRealDao,
     private val notificationsDao: TimelineNotificationRealDao,
     private val timelinePinDao: TimelinePinRealDao,
@@ -94,19 +94,19 @@ data class BlobDbDaos(
     fun getNotificationRuleDao(): io.rebble.libpebblecommon.database.dao.NotificationRuleDao = notificationRuleDao
 }
 
-interface TimeProvider {
+internal interface TimeProvider {
     fun now(): Instant
 }
 
-class RealTimeProvider : TimeProvider {
+internal class RealTimeProvider : TimeProvider {
     override fun now(): Instant = Clock.System.now()
 }
 
 @Serializable
-data class DevicesWhichHaveSyncedSettings(val identifiers: Set<String>)
+internal data class DevicesWhichHaveSyncedSettings(val identifiers: Set<String>)
 
 @OptIn(ExperimentalSettingsApi::class)
-class BlobDB(
+internal class BlobDB(
     private val watchScope: ConnectionCoroutineScope,
     private val blobDBService: BlobDBService,
     private val identifier: PebbleIdentifier,
@@ -157,12 +157,10 @@ class BlobDB(
         // Fork (stoandl): whether this query's unattempted records count in [unattempted] (else in
         // [unattemptedBacklog]).
         urgent: Boolean,
-        // Fork (stoandl): the `onlyInsertAfter` threshold; null = upstream (records created from now on).
-        insertOnlyAfter: Instant? = null,
+        insertOnlyAfter: Instant,
         // Fork (stoandl): also given whether a record is still in the latest dirty list (see [transfer]).
         collector: suspend (items: List<BlobDbRecord>, stillDirty: (BlobDbRecord) -> Boolean) -> Unit,
     ) {
-        val initialTimestamp = insertOnlyAfter ?: timeProvider.now()
         val queryKey = "${dao.databaseId()}/${if (insert) "insert" else "delete"}"
         // A record the watch rejects (or that has no value for this watch) stays dirty in the DB; once
         // it has been attempted on this connection it must not count as pending, or the host would
@@ -192,7 +190,7 @@ class BlobDB(
                         dao.dirtyRecordsForWatchInsert(
                             transport = identifier.asString,
                             timestampMs = timeProvider.now().toEpochMilliseconds(),
-                            insertOnlyAfterMs = initialTimestamp.toEpochMilliseconds(),
+                            insertOnlyAfterMs = insertOnlyAfter.toEpochMilliseconds(),
                         )
                     } else {
                         dao.dirtyRecordsForWatchDelete(
@@ -230,6 +228,8 @@ class BlobDB(
         capabilities: Set<ProtocolCapsFlag>,
         firmwareVersion: FirmwareVersion,
     ) {
+        // Captured before the watch is marked connected, so that items added from then on are sent.
+        val insertOnlyAfter = timeProvider.now()
         val params = ValueParams(
             platform = watchType,
             capabilities = capabilities,
@@ -246,7 +246,7 @@ class BlobDB(
         // leave the next (no longer fresh) connection with wiped sync state and no floor, catching up on
         // notifications from before the pairing.
         if (unfaithful || !previouslyConnected) {
-            notificationCatchUp.markFreshStart(identifier, timeProvider.now())
+            notificationCatchUp.markFreshStart(identifier, insertOnlyAfter)
         }
         // Fork (stoandl): publish the unattempted-record counts (see [unattempted]); the finallys clear
         // them when the connection scope ends.
@@ -358,21 +358,21 @@ class BlobDB(
             }
 
             // Fork (stoandl): the notification DB may also send what this watch missed while it was away
-            // (NotificationCatchUp; upstream when the window is 0). Every other DB keeps upstream's threshold.
-            val syncStart = timeProvider.now()
-            val notificationsAfter = notificationCatchUp.insertOnlyAfter(watch = identifier, now = syncStart)
-            logger.d { "Notification catch-up: threshold $notificationsAfter (sync start $syncStart)" }
+            // (NotificationCatchUp; upstream's [insertOnlyAfter] when the window is 0). Every other DB keeps
+            // upstream's threshold.
+            val notificationsAfter = notificationCatchUp.insertOnlyAfter(watch = identifier, now = insertOnlyAfter)
+            logger.d { "Notification catch-up: threshold $notificationsAfter (connection start $insertOnlyAfter)" }
             blobDatabases.get().forEach { db ->
                 db.deleteStaleRecords(timeProvider.now().toEpochMilliseconds())
                 val isNotificationDb = db.databaseId() == BlobDatabase.Notification
                 // Fork (stoandl): the notification DB's first dirty list is what this connection catches
                 // up on; log it only when there is something (the threshold alone proves nothing).
-                var catchUpBatch = isNotificationDb && notificationsAfter < syncStart
+                var catchUpBatch = isNotificationDb && notificationsAfter < insertOnlyAfter
                 dynamicQuery(
                     dao = db,
                     insert = true,
                     urgent = isNotificationDb,
-                    insertOnlyAfter = notificationsAfter.takeIf { isNotificationDb },
+                    insertOnlyAfter = if (isNotificationDb) notificationsAfter else insertOnlyAfter,
                 ) { dirty, stillDirty ->
                     if (catchUpBatch && dirty.isNotEmpty()) {
                         logger.i { "Notification catch-up: sending ${dirty.size} unsent notification(s) created after $notificationsAfter" }
@@ -384,7 +384,12 @@ class BlobDB(
                         }
                     }
                 }
-                dynamicQuery(dao = db, insert = false, urgent = isNotificationDb) { dirty, stillDirty ->
+                dynamicQuery(
+                    dao = db,
+                    insert = false,
+                    urgent = isNotificationDb,
+                    insertOnlyAfter = insertOnlyAfter,
+                ) { dirty, stillDirty ->
                     dirty.forEach { item ->
                         transfer(urgent = isNotificationDb, stillDirty = { stillDirty(item) }) {
                             handleDelete(db, item)
@@ -466,9 +471,18 @@ class BlobDB(
         params: ValueParams,
         blobDbVersion: Int,
     ) {
-        val value = item.record.value(params)
         val key = item.record.key()
         val keyString = key.keyAsString(db.databaseId())
+        if (item.record.skipForWatch(params)) {
+            logger.d { "handleInsert: skipping for this watch: ${db.databaseId()} $keyString" }
+            db.markSyncedToWatch(
+                transport = identifier.asString,
+                item = item,
+                hashcode = item.recordHashcode,
+            )
+            return
+        }
+        val value = item.record.value(params)
         if (value == null) {
             logger.d { "handleInsert: value is null: ${db.databaseId()} $keyString" }
             return
@@ -505,16 +519,18 @@ class BlobDB(
         val bytes = command.serialize().asByteArray()
         val result = sendWithTimeout(command)
         logger.d("insert: result = ${result?.responseValue}")
-        when (result?.responseValue) {
-            BlobResponse.BlobStatus.Success,
-            // Stale = mark as synced (watch will never accept this record)
-            BlobResponse.BlobStatus.DataStale-> db.markSyncedToWatch(
+        val markSynced = when (result?.responseValue) {
+            BlobResponse.BlobStatus.Success -> true
+            // Firmware also returns stale for pref keys it doesn't know (yet), so keep retrying those.
+            BlobResponse.BlobStatus.DataStale -> db.databaseId() != BlobDatabase.WatchPrefs
+            else -> false
+        }
+        if (markSynced) {
+            db.markSyncedToWatch(
                 transport = identifier.asString,
                 item = item,
                 hashcode = item.recordHashcode,
             )
-
-            else -> Unit
         }
     }
 

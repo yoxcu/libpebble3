@@ -55,6 +55,7 @@ class ItemFactory {
         is SemanticResult.ListItemCreation,
         is SemanticResult.SupportingData,
         is SemanticResult.RequiresConfirmation,
+        is SemanticResult.ValidationFailure,
         is SemanticResult.UserDenied,
         is SemanticResult.GenericSuccess,
         is SemanticResult.GenericFailure -> null
@@ -68,7 +69,6 @@ class ItemFactory {
         title: String,
         dueAt: Instant?,
         toolCallId: String?,
-        localReminderId: Int? = null,
         notifyBeforeMillis: Long? = null,
     ): ItemDocument = createItem(
         createdAt = createdAt,
@@ -80,7 +80,6 @@ class ItemFactory {
         metadata = ItemMetadata.Reminder(
             repeat = "one_time",
             notification = "push",
-            localReminderId = localReminderId,
             notifyBeforeMillis = notifyBeforeMillis,
         ),
     )

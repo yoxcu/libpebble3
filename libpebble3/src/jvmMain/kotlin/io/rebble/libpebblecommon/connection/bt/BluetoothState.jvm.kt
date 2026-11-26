@@ -26,8 +26,8 @@ private val log = Logger.withTag("BluetoothState")
  * Fork (stoandl): Bluetooth on/off from BlueZ. Enabled = some adapter exists and is `Powered`. rfkill needs
  * nothing extra: BlueZ reports a blocked adapter as `Powered=false` (`PowerState=off-blocked`).
  *
- * Upstream returns null on the JVM, so [RealBluetoothStateProvider] fell back to Kable's availability, which
- * stays "available" with the adapter off or blocked: WatchManager then kept a connection attempt running and
+ * Kable's availability (what [RealBluetoothStateProvider] used to fall back to on the JVM) stays "available"
+ * with the adapter off or blocked: WatchManager then kept a connection attempt running and
  * `Device1.Connect()` failed every few seconds for as long as the adapter was off. With a real state,
  * WatchManager stops the attempts on Disabled and starts them again on Enabled, and GattServerManager re-adds
  * the PPoG service on the next connect.
@@ -35,7 +35,7 @@ private val log = Logger.withTag("BluetoothState")
  * The state is re-read in full (`GetManagedObjects`) on every adapter change: an adapter's `Powered` /
  * `PowerState` change, an adapter added or removed, and bluetoothd (`org.bluez`) starting or stopping.
  */
-actual fun nativeBluetoothStateFlow(appContext: AppContext): Flow<BluetoothState>? = callbackFlow {
+internal actual fun nativeBluetoothStateFlow(appContext: AppContext): Flow<BluetoothState> = callbackFlow {
     val recheck = Channel<Unit>(Channel.CONFLATED)
     var conn: DBusConnection? = null
     launch {
@@ -65,6 +65,9 @@ actual fun nativeBluetoothStateFlow(appContext: AppContext): Flow<BluetoothState
     }
     awaitClose { runCatching { conn?.disconnect() } }
 }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+/** Android's pre-12 "location off blocks BLE scans" rule; BlueZ has no such gate. */
+internal actual fun locationServicesBlockScanning(appContext: AppContext): Boolean = false
 
 private class AdapterState(val path: String, val powered: Boolean, val powerState: String?) {
     fun describe() = "${path.substringAfterLast('/')} ${powerState ?: if (powered) "on" else "off"}"

@@ -10,10 +10,16 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.isSuccess
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
+import kotlinx.io.IOException
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.io.encoding.Base64
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -23,7 +29,7 @@ import kotlin.uuid.Uuid
 interface IndexWebhookApi {
     /**
      * Upload recording data to the webhook configured for [gesture].
-     * Runs asynchronously and does not block the caller.
+     * Returns null when no webhook is active for [gesture].
      *
      * @param samples PCM audio samples (16-bit signed, mono). Null when TranscriptionOnly mode.
      * @param sampleRate Sample rate of the audio in Hz
@@ -32,14 +38,18 @@ interface IndexWebhookApi {
      * @param recordedAt When the recording was actually made
      * @param gesture Button gesture that started the recording
      */
-    fun uploadIfEnabled(
+    suspend fun upload(
         samples: ShortArray?,
         sampleRate: Int,
         recordingId: String,
         transcription: String?,
         recordedAt: Instant,
         gesture: RingGesture,
-    )
+    ): IndexWebhookRunResult?
+
+    /** POST a click gesture's button event to its webhook. Returns null when no webhook is
+     *  active for [gesture]. */
+    suspend fun sendButtonEvent(gesture: RingGesture, pressedAt: Instant, deliveryId: String): IndexWebhookRunResult?
 
     /** POST a synthetic payload so a user can verify their endpoint before saving. */
     suspend fun sendTestEvent(
@@ -48,6 +58,8 @@ interface IndexWebhookApi {
         headers: Map<String, String>,
         signRequests: Boolean,
         signingSecret: String?,
+        clickPayload: String = "",
+        sendJson: Boolean = false,
     ): IndexWebhookRunResult
 }
 
@@ -57,13 +69,18 @@ data class IndexWebhookRunResult(
     val detail: String,
     val byteSize: Long,
     val durationMs: Long,
+    /** A network error or a 408/429/5xx response: sending again may succeed. */
+    val retryable: Boolean = false,
 )
 
 /** Value of the `X-Index-Trigger` header. Endpoints key off these, do not rename them. */
 val RingGesture.webhookTriggerValue: String
     get() = when (this) {
+        RingGesture.Click -> "click"
+        RingGesture.DoubleClick -> "double-click"
+        RingGesture.TripleClick -> "triple-click"
+        RingGesture.Hold -> "single-click-hold"
         RingGesture.ClickHold -> "double-click-hold"
-        else -> "single-click-hold"
     }
 
 internal const val WEBHOOK_AUDIO_SIZE_HEADER = "X-Audio-Size"
@@ -84,71 +101,84 @@ class IndexWebhookApiImpl(
     private val webhookPreferences: IndexWebhookPreferences,
     private val signingSecretStorage: IndexWebhookSigningSecretStorage,
     private val runRepository: IndexWebhookRunRepository,
-    private val scope: CoroutineScope,
 ) : IndexWebhookApi, ApiClient(config.version, timeout = 2.minutes, followAllRedirects = true) {
 
     companion object {
         private val logger = Logger.withTag("IndexWebhookApi")
     }
 
-    override fun uploadIfEnabled(
+    override suspend fun upload(
         samples: ShortArray?,
         sampleRate: Int,
         recordingId: String,
         transcription: String?,
         recordedAt: Instant,
         gesture: RingGesture,
-    ) {
+    ): IndexWebhookRunResult? {
         val config = webhookPreferences.configFor(gesture)
         val url = config.url
-        if (!config.isActive || url == null) return
+        if (!config.isActive || url == null) return null
 
-        scope.launch {
-            try {
-                logger.d { "Webhook upload for $recordingId (${gesture.name})" }
+        logger.d { "Webhook upload for $recordingId (${gesture.name})" }
 
-                // The caller already selected the payload for the delivery's mode.
-                val m4aData: ByteArray? = samples?.let { m4aEncoder.encode(it, sampleRate) }
+        // The caller already selected the payload for the delivery's mode.
+        val m4aData: ByteArray? = samples?.let { m4aEncoder.encode(it, sampleRate) }
 
-                val signingSecret = if (config.signRequests) {
-                    try {
-                        signingSecretStorage.get(gesture)
-                    } catch (e: Exception) {
-                        logger.e(e) { "Could not read webhook signing secret" }
-                        null
-                    }
-                } else null
-
-                val result = post(
-                    url = url,
-                    headers = config.headers,
-                    signRequests = config.signRequests,
-                    signingSecret = signingSecret,
-                    deliveryId = recordingId,
-                    triggerValue = gesture.webhookTriggerValue,
-                    audioData = m4aData,
-                    filename = "$recordingId.m4a",
-                    transcription = transcription,
-                    recordedAt = recordedAt,
-                    isTest = false,
-                )
-                runRepository.record(
-                    gesture = gesture,
-                    ok = result.ok,
-                    status = result.status,
-                    detail = result.detail,
-                    byteSize = result.byteSize,
-                    durationMs = result.durationMs,
-                )
-                if (result.ok) {
-                    logger.i { "Webhook upload succeeded for $recordingId" }
-                } else {
-                    logger.e { "Webhook upload failed for $recordingId: ${result.status} ${result.detail}" }
-                }
-            } catch (e: Exception) {
-                logger.e(e) { "Error during webhook upload for $recordingId" }
-            }
+        val (bodyBytes, contentType) = buildRecordingBody(
+            sendJson = config.sendJson,
+            audioData = m4aData,
+            filename = "$recordingId.m4a",
+            recordedAt = recordedAt.toEpochMilliseconds(),
+            transcription = transcription,
+            isTest = false,
+        )
+        val result = post(
+            url = url,
+            headers = config.headers,
+            signRequests = config.signRequests,
+            signingSecret = signingSecretFor(gesture, config),
+            deliveryId = recordingId,
+            triggerValue = gesture.webhookTriggerValue,
+            bodyBytes = bodyBytes,
+            contentType = contentType,
+            audioSize = m4aData?.size,
+            isTest = false,
+            okDetail = contentsLabel(m4aData != null, transcription != null),
+        )
+        if (result.ok) {
+            logger.i { "Webhook upload succeeded for $recordingId" }
+        } else {
+            logger.e { "Webhook upload failed for $recordingId: ${result.status} ${result.detail}" }
         }
+        return result
+    }
+
+    override suspend fun sendButtonEvent(
+        gesture: RingGesture,
+        pressedAt: Instant,
+        deliveryId: String,
+    ): IndexWebhookRunResult? {
+        val config = webhookPreferences.configFor(gesture)
+        val url = config.url
+        if (!config.isActive || url == null) return null
+
+        val result = post(
+            url = url,
+            headers = config.headers,
+            signRequests = config.signRequests,
+            signingSecret = signingSecretFor(gesture, config),
+            deliveryId = deliveryId,
+            triggerValue = gesture.webhookTriggerValue,
+            bodyBytes = buildButtonEventBody(gesture, config.clickPayload, pressedAt, isTest = false),
+            contentType = ContentType.Application.Json,
+            audioSize = null,
+            isTest = false,
+            okDetail = buttonEventLabel(gesture),
+        )
+        if (!result.ok) {
+            logger.e { "Button webhook failed for ${gesture.name}: ${result.status} ${result.detail}" }
+        }
+        return result
     }
 
     override suspend fun sendTestEvent(
@@ -157,7 +187,23 @@ class IndexWebhookApiImpl(
         headers: Map<String, String>,
         signRequests: Boolean,
         signingSecret: String?,
+        clickPayload: String,
+        sendJson: Boolean,
     ): IndexWebhookRunResult {
+        val isClick = gesture.isClick
+        val (bodyBytes, contentType) = if (isClick) {
+            buildButtonEventBody(gesture, clickPayload, Clock.System.now(), isTest = true) to
+                ContentType.Application.Json
+        } else {
+            buildRecordingBody(
+                sendJson = sendJson,
+                audioData = null,
+                filename = "recording.m4a",
+                recordedAt = Clock.System.now().toEpochMilliseconds(),
+                transcription = WEBHOOK_TEST_TRANSCRIPTION,
+                isTest = true,
+            )
+        }
         val result = post(
             url = url,
             headers = headers,
@@ -165,11 +211,11 @@ class IndexWebhookApiImpl(
             signingSecret = signingSecret,
             deliveryId = Uuid.random().toString(),
             triggerValue = WEBHOOK_TEST_TRIGGER,
-            audioData = null,
-            filename = null,
-            transcription = WEBHOOK_TEST_TRANSCRIPTION,
-            recordedAt = Clock.System.now(),
+            bodyBytes = bodyBytes,
+            contentType = contentType,
+            audioSize = null,
             isTest = true,
+            okDetail = if (isClick) buttonEventLabel(gesture) else contentsLabel(false, true),
         )
         runRepository.record(
             gesture = gesture,
@@ -182,6 +228,16 @@ class IndexWebhookApiImpl(
         return result
     }
 
+    private suspend fun signingSecretFor(gesture: RingGesture, config: IndexWebhookConfig): String? =
+        if (config.signRequests) {
+            try {
+                signingSecretStorage.get(gesture)
+            } catch (e: Exception) {
+                logger.e(e) { "Could not read webhook signing secret" }
+                null
+            }
+        } else null
+
     private suspend fun post(
         url: String,
         headers: Map<String, String>,
@@ -189,21 +245,12 @@ class IndexWebhookApiImpl(
         signingSecret: String?,
         deliveryId: String,
         triggerValue: String,
-        audioData: ByteArray?,
-        filename: String?,
-        transcription: String?,
-        recordedAt: Instant,
+        bodyBytes: ByteArray,
+        contentType: ContentType,
+        audioSize: Int?,
         isTest: Boolean,
+        okDetail: String,
     ): IndexWebhookRunResult {
-        val boundary = Uuid.random().toString()
-        val bodyBytes = buildWebhookMultipartBody(
-            boundary = boundary,
-            audioData = audioData,
-            filename = filename ?: "recording.m4a",
-            recordedAt = recordedAt.toEpochMilliseconds(),
-            transcription = transcription,
-            isTest = isTest,
-        )
         val started = TimeSource.Monotonic.markNow()
         return try {
             val timestamp = Clock.System.now().toEpochMilliseconds() / 1000
@@ -232,17 +279,14 @@ class IndexWebhookApiImpl(
                 header(WEBHOOK_VERSION_HEADER, WEBHOOK_VERSION)
                 header(WEBHOOK_TRIGGER_HEADER, triggerValue)
                 if (isTest) header(WEBHOOK_TEST_HEADER, "true")
-                if (audioData != null) header(WEBHOOK_AUDIO_SIZE_HEADER, audioData.size.toString())
+                header(WEBHOOK_DELIVERY_HEADER, deliveryId)
+                if (audioSize != null) header(WEBHOOK_AUDIO_SIZE_HEADER, audioSize.toString())
                 if (signature != null) {
                     header(WEBHOOK_SIGNATURE_HEADER, signature)
                     header(WEBHOOK_TIMESTAMP_HEADER, timestamp.toString())
-                    header(WEBHOOK_DELIVERY_HEADER, deliveryId)
                 }
                 setBody(
-                    ByteArrayContent(
-                        bytes = bodyBytes,
-                        contentType = ContentType.parse("multipart/form-data; boundary=$boundary"),
-                    )
+                    ByteArrayContent(bytes = bodyBytes, contentType = contentType)
                 )
             }
             val elapsed = started.elapsedNow().inWholeMilliseconds
@@ -250,7 +294,7 @@ class IndexWebhookApiImpl(
                 IndexWebhookRunResult(
                     ok = true,
                     status = "${response.status.value} OK",
-                    detail = contentsLabel(audioData != null, transcription != null),
+                    detail = okDetail,
                     byteSize = bodyBytes.size.toLong(),
                     durationMs = elapsed,
                 )
@@ -261,6 +305,7 @@ class IndexWebhookApiImpl(
                     detail = response.bodyAsText().take(200).ifBlank { response.status.description },
                     byteSize = bodyBytes.size.toLong(),
                     durationMs = elapsed,
+                    retryable = response.status.isRetryableWebhookStatus(),
                 )
             }
         } catch (e: Exception) {
@@ -271,10 +316,79 @@ class IndexWebhookApiImpl(
                 detail = e.message ?: "unknown error",
                 byteSize = bodyBytes.size.toLong(),
                 durationMs = started.elapsedNow().inWholeMilliseconds,
+                retryable = e is IOException,
             )
         }
     }
 }
+
+internal fun HttpStatusCode.isRetryableWebhookStatus(): Boolean =
+    this == HttpStatusCode.RequestTimeout || this == HttpStatusCode.TooManyRequests || value in 500..599
+
+private fun buildRecordingBody(
+    sendJson: Boolean,
+    audioData: ByteArray?,
+    filename: String,
+    recordedAt: Long,
+    transcription: String?,
+    isTest: Boolean,
+): Pair<ByteArray, ContentType> = if (sendJson) {
+    buildWebhookJsonBody(audioData, filename, recordedAt, transcription, isTest) to
+        ContentType.Application.Json
+} else {
+    val boundary = Uuid.random().toString()
+    buildWebhookMultipartBody(boundary, audioData, filename, recordedAt, transcription, isTest) to
+        ContentType.parse("multipart/form-data; boundary=$boundary")
+}
+
+/** JSON equivalent of [buildWebhookMultipartBody]: same field names, audio as base64. */
+internal fun buildWebhookJsonBody(
+    audioData: ByteArray?,
+    filename: String,
+    recordedAt: Long,
+    transcription: String?,
+    isTest: Boolean,
+): ByteArray = buildJsonObject {
+    if (audioData != null) {
+        put("audio", Base64.encode(audioData))
+        put("filename", filename)
+        put("audioContentType", "audio/mp4")
+    }
+    if (transcription != null) put("transcription", transcription)
+    if (isTest) put("test", true)
+    put("recordedAt", recordedAt)
+    put("client", "ring")
+}.toString().encodeToByteArray()
+
+private fun buttonEventLabel(gesture: RingGesture): String {
+    val clicks = gesture.sequence.size
+    return if (clicks == 1) "1 click" else "$clicks clicks"
+}
+
+/**
+ * JSON body for a click gesture. [clickPayload] is embedded as JSON when it parses as JSON,
+ * otherwise as a string; blank payloads are omitted.
+ */
+internal fun buildButtonEventBody(
+    gesture: RingGesture,
+    clickPayload: String,
+    pressedAt: Instant,
+    isTest: Boolean,
+): ByteArray = buildJsonObject {
+    put("event", "button")
+    put("gesture", gesture.webhookTriggerValue)
+    put("clicks", gesture.sequence.size)
+    put("pressedAt", pressedAt.toEpochMilliseconds())
+    put("client", "ring")
+    if (isTest) put("test", true)
+    clickPayload.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+        put("payload", try {
+            Json.parseToJsonElement(raw)
+        } catch (_: SerializationException) {
+            JsonPrimitive(raw)
+        })
+    }
+}.toString().encodeToByteArray()
 
 private fun contentsLabel(hasAudio: Boolean, hasTranscription: Boolean): String = when {
     hasAudio && hasTranscription -> "recording + transcription"

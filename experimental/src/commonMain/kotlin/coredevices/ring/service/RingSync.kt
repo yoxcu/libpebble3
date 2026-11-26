@@ -1,17 +1,25 @@
 package coredevices.ring.service
 
 import co.touchlab.kermit.Logger
+import org.jetbrains.compose.resources.getString
+import coreapp.ring.generated.resources.Res
+import coreapp.ring.generated.resources.ring_sync_bug_prompt_body
+import coreapp.ring.generated.resources.ring_sync_bug_prompt_title
 import coredevices.analytics.CoreAnalytics
 import coredevices.firestore.UsersDao
 import coredevices.haversine.BluetoothFailureReason
 import coredevices.haversine.DataDecodeException
+import coredevices.haversine.KMPHaversineAdvertisement
 import coredevices.haversine.KMPHaversineSatellite
 import coredevices.haversine.KMPHaversineSatelliteManager
 import coredevices.haversine.SatelliteStatus
 import coredevices.haversine.TransferStatus
+import coredevices.haversine.fingerprintMatchesFailsafe
+import coredevices.haversine.fingerprintMatchesPTF
 import coredevices.haversine.removeDCBias
 import coredevices.resampler.Resampler
 import coredevices.libindex.database.entity.RingTransferStatus
+import coredevices.ring.battery.RingBatteryLifeStore
 import coredevices.ring.data.entity.room.TraceEventData
 import coredevices.ring.database.Preferences
 import coredevices.libindex.database.repository.RingTransferRepository
@@ -38,6 +46,10 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -60,6 +72,7 @@ import kotlinx.io.buffered
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.files.SystemTemporaryDirectory
+import kotlinx.serialization.json.Json
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.get
 import kotlin.coroutines.cancellation.CancellationException
@@ -68,6 +81,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlin.time.measureTime
 import kotlin.uuid.Uuid
@@ -84,6 +98,7 @@ private fun ShortArray.toByteArrayLe(): ByteArray {
 
 expect fun onPlayPause()
 expect fun onNextTrack()
+expect fun onPreviousTrack()
 
 sealed interface RingEvent {
     val ringId: String
@@ -133,6 +148,11 @@ sealed interface RingEvent {
     data class BluetoothPeerPairingIssue(
         override val ringId: String,
     ) : RingEvent
+
+    data class CollectionsEvicted(
+        override val ringId: String,
+        val count: Int,
+    ) : RingEvent
 }
 
 class RingSync(
@@ -147,20 +167,24 @@ class RingSync(
     private val usersDao: UsersDao,
     private val scope: RecordingBackgroundScope,
     private val trace: RingTraceSession,
-    private val deviceManager: IndexDeviceManager
+    private val deviceManager: IndexDeviceManager,
+    private val batteryLifeStore: RingBatteryLifeStore,
 ): KoinComponent {
     companion object {
         private val logger = Logger.withTag("RingSync")
         const val TARGET_SAMPLE_RATE = 16000
         private val SCAN_INTERVAL = 3.seconds
         private val SCAN_ERROR_BACKOFF = 3.seconds
+        private val RECENT_CONNECTION_WINDOW = 30.seconds
         val SATELLITE_HW_VER = Pair(11, 0)
         val badCollectionsDir: Path = Path(SystemTemporaryDirectory, "bad_collections").also {
             SystemFileSystem.createDirectories(it, mustCreate = false)
         }
     }
     private var syncJob: Job? = null
+    private var lastConnectionActivity: TimeMark? = null
     private val saveSemaphore = Semaphore(permits = 8)
+    private val pairingKeyMonitor = RingPairingKeyMonitor(prefs)
     private val _lastRing: MutableStateFlow<KMPHaversineSatellite?> = MutableStateFlow(null)
     val lastRing = _lastRing.asStateFlow()
 
@@ -235,7 +259,22 @@ class RingSync(
         return filename
     }
 
-    @OptIn(FlowPreview::class)
+    private fun isPairedRing(id: String): Boolean =
+        prefs.ringPaired.value?.replace(":", "").equals(id.replace(":", ""), ignoreCase = true)
+
+    private suspend fun checkPairingKeyHash(satelliteManager: KMPHaversineSatelliteManager, advertisement: KMPHaversineAdvertisement) {
+        if (!isPairedRing(advertisement.id)) return
+        val fingerprint = advertisement.cacheableStateFingerprint ?: return
+        if (fingerprintMatchesFailsafe(fingerprint) || fingerprintMatchesPTF(fingerprint)) return
+        val satellite = satelliteManager.lastRing.value?.takeIf { it.id.equals(advertisement.id, ignoreCase = true) }
+            ?: satelliteManager.getSatelliteById(advertisement.id)
+        val firmwareVersion = satellite?.state?.value?.firmwareVersion ?: return
+        if (pairingKeyMonitor.onAdvertisement(firmwareVersion, advertisement.pairingKeyHash)) {
+            _ringEvents.emit(RingEvent.BluetoothPeerPairingIssue(ringId = advertisement.id))
+        }
+    }
+
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
     fun startSyncJob(satelliteManager: KMPHaversineSatelliteManager) {
         logger.d { "startSyncJob()" }
         syncJob?.cancel()
@@ -252,6 +291,9 @@ class RingSync(
             }
             launch {
                 indexNotificationManager.processRingSyncTransferNotifications(ringEvents)
+            }
+            launch {
+                satelliteManager.advertisements.collect { checkPairingKeyHash(satelliteManager, it) }
             }
             launch(Dispatchers.IO) {
                 lifetimeCollectionCount.debounce(1.seconds).collect {
@@ -271,6 +313,14 @@ class RingSync(
             }
             satelliteManager.lastRing.onEach {
                 _lastRing.value = it
+            }.launchIn(this)
+            // Lets the battery estimate find the paired ring's serial without waiting for a recording.
+            satelliteManager.lastRing.flatMapLatest { satellite ->
+                satellite?.state?.filterNotNull()?.map { satellite to it } ?: emptyFlow()
+            }.onEach { (satellite, state) ->
+                val serial = (state.programmedSerialNumber ?: state.serialNumber).takeIf { it.isNotBlank() }
+                val pairedId = prefs.ringPaired.value?.takeIf { isPairedRing(satellite.id) }
+                if (serial != null && pairedId != null) batteryLifeStore.rememberPairedRing(serial, pairedId)
             }.launchIn(this)
             val secondaryProfileWarning = get<SecondaryProfileWarning>()
             if (secondaryProfileWarning.pending) {
@@ -308,13 +358,25 @@ class RingSync(
                                 .flowOn(Dispatchers.IO)
                                 .catch {
                                     logger.e(it) { "Error during satellite scanning: ${it.message}" }
-                                }.collect { satelliteStatus ->
+                                }
+                                .collect { satelliteStatus ->
                                     val t = Clock.System.now()
+                                    if (satelliteStatus !is SatelliteStatus.BluetoothFailure) {
+                                        lastConnectionActivity = TimeSource.Monotonic.markNow()
+                                    }
                                     when (satelliteStatus) {
                                         is SatelliteStatus.Transferring -> {
                                             logger.d { "Status ${satelliteStatus.transferStatus} $t lastRSSI = ${satelliteStatus.satellite.lastAdvertisement?.rssi} lastRxRSSI = ${satelliteStatus.satellite.state.value?.rxRSSI}" }
                                             val transferStatus = satelliteStatus.transferStatus
                                             buttonSequenceRecorder.onTransferStatus(transferStatus)
+                                            if (transferStatus !is TransferStatus.TransferFailed && isPairedRing(satelliteStatus.satellite.id)) {
+                                                satelliteStatus.satellite.state.value?.firmwareVersion?.let { firmwareVersion ->
+                                                    pairingKeyMonitor.onEncryptedLinkConfirmed(
+                                                        firmwareVersion,
+                                                        satelliteStatus.satellite.lastAdvertisement?.pairingKeyHash
+                                                    )
+                                                }
+                                            }
                                             if (transferStatus is TransferStatus.TransferComplete) {
                                                 withContext(Dispatchers.Default) {
                                                     removeDCBias(transferStatus.samples)
@@ -377,6 +439,10 @@ class RingSync(
                                                                 transferStatus.satellite.state.value?.programmedSerialNumber
                                                                     ?: transferStatus.satellite.state.value?.serialNumber
                                                         )?.let { serial ->
+                                                            // Before the cloud writes, so offline transfers still feed the on-phone estimate.
+                                                            val pairedId = prefs.ringPaired.value?.takeIf { isPairedRing(transferStatus.satellite.id) }
+                                                            transferStatus.lifetimeCollectionCount?.let { batteryLifeStore.recordCollections(serial, it.toInt(), pairedId) }
+                                                            batteryLifeStore.recordVoltage(serial, transferStatus.batteryVoltageMilliV?.toInt())
                                                             transferStatus.lifetimeCollectionCount?.let { count ->
                                                                 lifetimeCollectionCount.emit(serial to count.toInt())
                                                             } ?: logger.w {
@@ -451,6 +517,24 @@ class RingSync(
                                                                 }
                                                             }
                                                         }
+                                                    }
+
+                                                    is TransferStatus.CollectionsEvicted -> {
+                                                        val evicted = transferStatus.evictedRange
+                                                        logger.w { "Ring storage was full, collections $evicted were lost before transfer" }
+                                                        trace.markEvent("collections_evicted",
+                                                            TraceEventData.CollectionsEvicted(
+                                                                satellite = satelliteSerial,
+                                                                firstIndex = evicted.first,
+                                                                lastIndex = evicted.last,
+                                                            )
+                                                        )
+                                                        _ringEvents.emit(
+                                                            RingEvent.CollectionsEvicted(
+                                                                ringId = transferStatus.satellite.id,
+                                                                count = evicted.count(),
+                                                            )
+                                                        )
                                                     }
 
                                                     is TransferStatus.TransferFailed -> {
@@ -530,7 +614,20 @@ class RingSync(
                                                             reason = transferStatus.exception?.message,
                                                             recoverable = false,
                                                         )
-                                                        sendBugReportPrompt()
+                                                        sendBugReportPrompt(
+                                                            context = Json.encodeToString(
+                                                                mapOf(
+                                                                    "comment" to "Irrecoverable data",
+                                                                    "exceptionType" to transferStatus.exception?.let {
+                                                                        it::class.simpleName
+                                                                    },
+                                                                    "exceptionMessage" to transferStatus.exception?.message,
+                                                                    "serialNumber" to satelliteSerial,
+                                                                    "rssi" to transferStatus.satellite.lastAdvertisement?.rssi?.roundToInt()?.toString()
+                                                                )
+                                                            ),
+                                                            reportText = "App reported transfer failed"
+                                                        )
                                                     }
 
                                                     is TransferStatus.TransferInProgress -> {
@@ -625,14 +722,29 @@ class RingSync(
                                                             )
                                                         }
                                                         val transfer = withContext(Dispatchers.IO) {
-                                                            ringTransferRepository.getLastValidTransferByStartIndex(
-                                                                ringRxIndex
-                                                            )
+                                                            ringTransferRepository.getLastValidTransferByStartIndex(ringRxIndex)
+                                                                ?: run {
+                                                                    // Best-effort flush of a buffer left over from before a re-pair or
+                                                                    // rollover; its transfer row is no longer in the current iteration.
+                                                                    val stale = ringTransferRepository.failStartedTransfersAtStartIndex(ringRxIndex)
+                                                                    logger.w {
+                                                                        "No pending transfer found for completed transfer w/ start index $ringRxIndex, " +
+                                                                                "saving $audioDuration seconds as a partial recording" +
+                                                                                " (marked stale transfers ${stale.map { it.id }} as failed)"
+                                                                    }
+                                                                    val newId = ringTransferRepository.createRingTransfer(
+                                                                        advertisementReceived = stale.lastOrNull()?.transferInfo?.advertisementReceived
+                                                                            ?.let { Instant.fromEpochMilliseconds(it) }
+                                                                            ?: transferCompleteTimestamp,
+                                                                        startIndex = ringRxIndex,
+                                                                    )
+                                                                    ringTransferRepository.getRingTransferById(newId)!!
+                                                                }
                                                         }
                                                         val latency = buttonReleaseTimestamp
                                                             ?.let {
                                                                 val pressT = it - audioDuration.seconds
-                                                                transfer?.transferInfo?.advertisementReceived?.let { advT ->
+                                                                transfer.transferInfo?.advertisementReceived?.let { advT ->
                                                                     (advT - pressT.toEpochMilliseconds())
                                                                 }
                                                             }
@@ -644,7 +756,6 @@ class RingSync(
                                                             transferStatus.collectionStartCount.toInt(),
                                                             transferStatus.collectionIndex
                                                         )
-                                                        transfer ?: error("Expected to find existing transfer for start index $ringRxIndex")
                                                         val transferInfo = transfer.transferInfo!!.copy(
                                                             collectionEndIndex = transferStatus.collectionIndex,
                                                             buttonPressed = buttonReleaseTimestamp?.let { it - audioDuration.seconds }?.toEpochMilliseconds(),
@@ -741,7 +852,17 @@ class RingSync(
                                                                                 RingTransferStatus.Failed
                                                                             )
                                                                         }
-                                                                        sendBugReportPrompt()
+                                                                        sendBugReportPrompt(
+                                                                            context = Json.encodeToString(
+                                                                                mapOf(
+                                                                                    "comment" to "Saving/queueing failed",
+                                                                                    "exceptionType" to e::class.simpleName,
+                                                                                    "exceptionMessage" to e.message,
+                                                                                    "serialNumber" to satelliteSerial,
+                                                                                )
+                                                                            ),
+                                                                            reportText = "App reported error queueing transfer"
+                                                                        )
                                                                     }
                                                                 }
                                                             }
@@ -757,7 +878,16 @@ class RingSync(
                                             } catch (e: Exception) {
                                                 if (e is CancellationException) throw e
                                                 logger.e(e) { "Error during transfer: ${e.message}" }
-                                                sendBugReportPrompt()
+                                                sendBugReportPrompt(
+                                                    context = Json.encodeToString(
+                                                        mapOf(
+                                                            "comment" to "Uncaught error during transfer",
+                                                            "exceptionType" to e::class.simpleName,
+                                                            "exceptionMessage" to e.message,
+                                                        )
+                                                    ),
+                                                    reportText = "App reported error during transfer"
+                                                )
                                             }
                                         }
 
@@ -782,7 +912,15 @@ class RingSync(
                                                                 logger.w {
                                                                     "Marked ${pending.size} transfers as failed due to satellite entering failsafe mode during active transfer. Transfer range was ${transferRange!!.first} to ${transferRange!!.last}"
                                                                 }
-                                                                sendBugReportPrompt()
+                                                                sendBugReportPrompt(
+                                                                    context = Json.encodeToString(
+                                                                        mapOf(
+                                                                            "comment" to "Failsafe entered during active transfer - ${pending.size} dropped",
+                                                                            "serialNumber" to (satelliteStatus.satellite.state.value?.programmedSerialNumber ?: satelliteStatus.satellite.state.value?.serialNumber),
+                                                                        )
+                                                                    ),
+                                                                    reportText = "Device entered failsafe during transfer"
+                                                                )
                                                             }
                                                         }
                                                         transferRange = null
@@ -876,19 +1014,25 @@ class RingSync(
         }
     }
 
-    suspend fun sendBugReportPrompt() {
+    suspend fun sendBugReportPrompt(
+        context: String,
+        reportText: String,
+    ) {
         indexNotificationManager.sendBugReportPrompt(
-            "Index ran into a problem",
-            """
-                We detected a data transfer error with a recent recording from your Index 01.
-                Sorry about that! Please help us improve by sending a bug report.
-            """.trimIndent(),
+            getString(Res.string.ring_sync_bug_prompt_title),
+            getString(Res.string.ring_sync_bug_prompt_body),
+            context = context,
+            reportText = reportText
         )
     }
 
     fun stop() {
         syncJob?.cancel()
     }
+
+    /** Whether a connection (transfer, firmware update or programming) started, progressed or ended recently. */
+    fun hadRecentConnection(): Boolean =
+        lastConnectionActivity?.let { it.elapsedNow() < RECENT_CONNECTION_WINDOW } == true
 
     suspend fun lastRingSummary(): String? = lastRing.value?.let {
         val state = it.state.value
@@ -901,13 +1045,15 @@ class RingSync(
             appendLine("Name: ${it.name}")
             appendLine("Last Seen: ${it.lastAdvertisement?.timestamp}")
             appendLine("Last RSSI: ${it.lastAdvertisement?.rssi}")
-            appendLine("Last RX RSSI: ${state?.rxRSSI}")
+            appendLine("Last RX RSSI: ${state?.rxRSSI} (measured ${state?.rxRSSITimestamp})")
             appendLine("Battery Voltage: ${batteryVoltage.replayCache.firstOrNull()?.second ?: "<unknown>"} mV")
             appendLine("isInCollectionState: ${state?.isInCollectionState}")
             appendLine("isNearby: ${state?.isNearby}")
             appendLine("isInFailsafeMode: ${state?.isInFailsafeMode}")
             appendLine("firmwareVersion: ${state?.firmwareVersion}")
             appendLine("truncatedCollectionCount: ${state?.truncatedCollectionCount}")
+            appendLine("pairingKeyHash: ${it.lastAdvertisement?.pairingKeyHash?.toPairingKeyHex()}")
+            appendLine("expectedPairingKeyHash: ${prefs.ringPairingKeyHash.value?.toPairingKeyHex()}")
         }
     }
 }

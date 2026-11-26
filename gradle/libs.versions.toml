@@ -2,9 +2,9 @@
 android-compileSdk = "37"
 android-minSdk = "26"
 android-targetSdk = "36"
-# The Android gate in settings.gradle.kts checks AGP's minimum Gradle (9.5.0 for 9.3.1): move it with this.
-agp = "9.3.1"
-kotlin = "2.4.10"
+# The Android gate in settings.gradle.kts checks AGP's minimum Gradle (9.6.0 for 9.5.x): move it with this.
+agp = "9.5.2"
+kotlin = "2.4.21"
 # Stays 21 (upstream: 17): this drives :blobdbgen (a KSP symbol processor that must be loadable by
 # the Gradle daemon / KSP worker JVM, which is JDK 21 — Gradle 8.14 can't run on 25), plus the
 # jvmToolchain of :blobannotations and the jvmTarget of the Android targets. Only libpebble3's *jvm
@@ -12,64 +12,69 @@ kotlin = "2.4.10"
 # libpebble3/build.gradle.kts. While this stays 21, a JDK 21 install is still required, even on a
 # Gradle 9 daemon running on JDK 25 (no toolchain auto-provisioning is configured).
 jvm-toolchain = "21"
-ktor = "3.5.1"
+ktor = "3.6.1"
 coroutine = "1.11.0"
-serialization = "1.11.0"
-sqlite = "2.7.0"
-kermit = "2.1.0"
+serialization = "1.13.0"
+sqlite = "2.7.1"
+kermit = "2.2.0"
 ksp = "2.3.5"
-# We had some weird problems with BlobDb sync on room 2.8.0
-room = "2.8.4"
-okio = "3.18.0"
-kotlinx-io = "0.9.1"
+room = "2.8.5"
+okio = "3.18.2"
+kotlinx-io = "0.9.3"
 kotlinx-datetime = "0.8.0"
 koin = "4.2.2"
 atomicfu = "0.33.0"
-compose-multiplatform = "1.11.1"
-pebblekit = "1.3.0"
+compose-multiplatform = "1.12.2"
+pebblekit = "1.3.2"
 settings = "1.3.0"
-kable = "0.43.1"
-kmpio = "0.3.0"
-androidx-core = "1.19.0"
+kable = "0.46.0"
+kmpio = "0.3.2"
+androidx-core = "1.19.1"
 monitorVersion = "1.8.0"
 androidXTestVersion = "1.7.0"
 androidXRulesVersion = "1.7.0"
-googleServices = "4.5.0"
-firebase-crashlytics-plugin = "3.0.7"
+googleServices = "4.6.0"
+firebase-crashlytics-plugin = "3.0.8"
 androidx-activityCompose = "1.13.0"
 androidx-credentials = "1.6.0"
+# 22.x removed GoogleSignIn, which health-kmp's Google Fit fallback still uses (R8 fails / runtime crash)
 gms-auth = "21.6.0"
-googleId = "1.2.0"
-androidxWork = "2.11.2"
+gms-location = "21.4.0"
+googleId = "1.2.1"
+androidxWork = "2.12.0"
 play-update = "2.1.0"
-crashkios = "0.9.0"
+crashkios = "0.10.1"
 androidx-lifecycle = "2.11.0"
-androidx-navigation = "2.9.2"
-firebase-kotlin = "2.5.0"
-# Deliberately ahead of the BOM firebase-kotlin imports (33.15.0): its firebase-auth 23.2.1 has an
-# acknowledged regression that randomly signs users out (firebase-android-sdk#7111). We avoid the
-# APIs auth 24.x removed (updateEmail/fetchSignInMethodsForEmail), so forcing the newer BOM is safe.
+androidx-navigation = "2.10.0"
+firebase-kotlin = "2.8.0"
+# Ahead of the BOM firebase-kotlin imports (34.18.0).
 # NEVER downgrade below 34.x - older versions can't read the newer auth persistence, signing everyone out.
-firebase-bom = "34.16.0"
+firebase-bom = "35.1.0"
+# 2.x pulls firebase-ios-sdk via SwiftPM, which the CocoaPods plugin rejects (needs SwiftPM migration)
 kmpnotifier = "1.6.1"
-mixpanel-android = "8.9.0"
-buildkonfig = "0.22.0"
+mixpanel-android = "8.12.1"
+buildkonfig = "0.24.1"
 webview = "2.0.3"
-coil = "3.5.0"
+coil = "3.6.3"
 uri = "0.0.21"
-algolia = "3.46.0"
+algolia = "3.54.0"
 coredevices-speex = "c61d18a"
-mcp = "0.15.0"
-glance = "1.1.1"
+mcp = "0.16.0"
+glance = "1.2.0"
 #noinspection GradleDependency
-coredevices-haversine = "2541a33"
+coredevices-haversine = "1c478ad"
 junit-ext = "1.3.0"
-paging = "3.5.0"
+paging = "3.5.3"
 reorderable = "3.1.0"
 zxing = "3.5.4"
-compass = "3.2.0"
-health-kmp = "1.4.0"
+compass = "4.0.1"
+health-kmp = "1.7.0"
+highlights = "1.0.0"
 documentfile = "1.1.0"
+kmpMaps = "0.9.1"
+
+# Cactus model checkpoints
+cactus-lm-weights = "v2.1.0"
 
 [plugins]
 composeMultiplatform = { id = "org.jetbrains.compose", version.ref = "compose-multiplatform" }
@@ -120,6 +125,7 @@ kotlin-test-junit = { module = "org.jetbrains.kotlin:kotlin-test-junit", version
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 room-paging = { module = "androidx.room:room-paging", version.ref = "room" }
+room-testing = { module = "androidx.room:room-testing", version.ref = "room" }
 paging-compose = { module = "androidx.paging:paging-compose", version.ref = "paging" }
 sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.ref = "sqlite" }
 okio = { module = "com.squareup.okio:okio", version.ref = "okio" }
@@ -142,6 +148,7 @@ androidx-test-rules = { group = "androidx.test", name = "rules", version.ref = "
 androidx-credentials = { group = "androidx.credentials", name = "credentials", version.ref = "androidx-credentials" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activityCompose" }
 gms-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "gms-auth" }
+gms-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "gms-location" }
 identity-google = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleId" }
 androidx-work = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "androidxWork" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
@@ -154,6 +161,7 @@ androidx-navigation-compose = { group = "org.jetbrains.androidx.navigation", nam
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebase-bom" }
 firebase-auth = { group = "dev.gitlive", name = "firebase-auth", version.ref = "firebase-kotlin" }
 firebase-firestore = { group = "dev.gitlive", name = "firebase-firestore", version.ref = "firebase-kotlin" }
+firebase-common-internal = { group = "dev.gitlive", name = "firebase-common-internal", version.ref = "firebase-kotlin" }
 firebase-crashlytics = { group = "dev.gitlive", name = "firebase-crashlytics", version.ref = "firebase-kotlin" }
 firebase-crashlytics-ndk = { group = "com.google.firebase", name = "firebase-crashlytics-ndk" }
 firebase-storage = { group = "dev.gitlive", name = "firebase-storage", version.ref = "firebase-kotlin" }
@@ -182,3 +190,5 @@ compass-geocoder-mobile = { module = "dev.jordond.compass:geocoder-mobile", vers
 compass-autocomplete = { module = "dev.jordond.compass:autocomplete", version.ref = "compass" }
 compass-autocomplete-mobile = { module = "dev.jordond.compass:autocomplete-mobile", version.ref = "compass" }
 health-kmp = { module = "com.viktormykhailiv:health-kmp", version.ref = "health-kmp" }
+swmansion-kmpMaps-core = { module = "com.swmansion.kmpmaps:core", version.ref = "kmpMaps" }
+highlights = { module = "dev.snipme:highlights", version.ref = "highlights" }

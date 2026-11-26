@@ -1,5 +1,7 @@
 /* PebbleKit JS bridge bootstrap. Loaded on JVM by GraalJsRunner; kept in sync with
-   androidMain/assets/startup.js (the iOS/Android copy) — keep changes compatible across all three. */
+   androidMain/assets/startup.js (the iOS/Android copy) — keep changes compatible across all three.
+   Not ported: the Android-only realm guard (realm_guard.js); GraalJS has no WebRTC, workers or frames,
+   and the network is gated host-side (JvmXMLHTTPRequestManager, WebSocketManager). */
 const _global = typeof window !== 'undefined' ? window : globalThis;
 window = _global; // For compatibility with existing code that expects `window`
 _global.onerror = (message, source, lineno, colno, error) => {
@@ -9,6 +11,15 @@ _global.onunhandledrejection = (event) => {
     _Pebble.onUnhandledRejection(event.reason);
 }
 _global.navigator = _global.navigator || {};
+// Uint8Array.fromBase64 arrived in iOS 18.2 / Chrome 140; older engines fall back to atob.
+if (typeof Uint8Array.fromBase64 !== 'function') {
+    Uint8Array.fromBase64 = (base64) => {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+    };
+}
 _global._PebbleGeoCB = {
     _requestCallbacks: new Map(),
     _watchCallbacks: new Map(),
@@ -141,6 +152,9 @@ navigator.geolocation.clearWatch = (id) => {
         GET_TIMELINE_TOKEN_SUCCESS: 'getTimelineTokenSuccess',
         GET_TIMELINE_TOKEN_FAILURE: 'getTimelineTokenFailure',
         CONFIG_MESSAGE: 'configmessage',
+        AUDIO_STREAM_START: 'audiostreamstart',
+        AUDIO_STREAM: 'audiostream',
+        AUDIO_STREAM_STOP: 'audiostreamstop',
     };
     Object.freeze(PebbleEventTypes);
     const DEFAULT_TIMEOUT = 5000; // 5 seconds
@@ -224,6 +238,9 @@ navigator.geolocation.clearWatch = (id) => {
     const actionCalls = new Map();
     let actionCallIdCounter = 0;
 
+    const permissionQueries = new Map();
+    let permissionQueryIdCounter = 0;
+
     const dispatchPebbleEvent = (type, detail = {}) => {
         const event = {type: type, bubbles: false, cancelable: false};
         Object.assign(event, detail);
@@ -279,6 +296,15 @@ navigator.geolocation.clearWatch = (id) => {
         const payload = data ? JSON.parse(data) : {};
         dispatchPebbleEvent(PebbleEventTypes.APP_MESSAGE, { payload });
     }
+    // Live microphone audio from the watch app. `audiostream` events carry 100 ms of 16-bit
+    // little-endian mono PCM as an ArrayBuffer in `data`.
+    global.signalAudioStream = (data) => {
+        const payload = JSON.parse(data);
+        if (typeof payload.data === 'string') {
+            payload.data = Uint8Array.fromBase64(payload.data).buffer;
+        }
+        dispatchPebbleEvent(payload.type, payload);
+    }
     global.signalAppMessageAck = (data) => {
         const payload = data ? JSON.parse(data) : {};
         dispatchPebbleEvent(PebbleEventTypes.APP_MESSAGE_ACK, { payload });
@@ -316,6 +342,12 @@ navigator.geolocation.clearWatch = (id) => {
         } catch (e) {
             call({ ok: false, code: "UNKNOWN", message: "malformed host response" });
         }
+    }
+    global._signalPermissionQuery = (callId, state) => {
+        const resolve = permissionQueries.get(callId);
+        if (!resolve) return;
+        permissionQueries.delete(callId);
+        resolve(state);
     }
     global.signalAppMessageNack = (data) => {
         const payload = data ? JSON.parse(data) : {};
@@ -462,6 +494,7 @@ navigator.geolocation.clearWatch = (id) => {
                 plugin: config.plugin,
                 maxStalenessMs: config.maxStalenessMs,
                 iconPixelSize: config.iconPixelSize,
+                limit: config.limit,
             };
             try {
                 _Pebble.subscribeToSource(subscriptionId, JSON.stringify(request));
@@ -528,6 +561,18 @@ navigator.geolocation.clearWatch = (id) => {
     global.Pebble.subscribeToSource = PebbleAPI.subscribeToSource;
     global.Pebble.enumeratePlugins = PebbleAPI.enumeratePlugins;
     global.Pebble.invokeAction = PebbleAPI.invokeAction;
+    global.Pebble.permissions = Object.freeze({
+        query: (permission) => new Promise((resolve, reject) => {
+            const callId = ++permissionQueryIdCounter;
+            permissionQueries.set(callId, resolve);
+            try {
+                _Pebble.queryPermission(callId, String(permission));
+            } catch (e) {
+                permissionQueries.delete(callId);
+                reject(e);
+            }
+        }),
+    });
     /** Push at this app's config page, while it is open. No reply. */
     global.Pebble.sendConfigMessage = (message) => {
         _Pebble.sendConfigMessage(JSON.stringify(message === undefined ? null : message));

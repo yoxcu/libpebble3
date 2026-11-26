@@ -29,7 +29,7 @@ import kotlin.time.Duration.Companion.seconds
 
 private val log = Logger.withTag("PairingJvm")
 
-actual fun isBonded(identifier: PebbleBleIdentifier): Boolean {
+internal actual fun isBonded(identifier: PebbleBleIdentifier): Boolean {
     val objectPath = identifier.bluezObjectPath() ?: return false
     return try {
         val conn = DBusConnectionBuilder.forSystemBus().withShared(false).build()
@@ -58,7 +58,7 @@ private interface BluezDevice1 : DBusInterface {
     fun Pair()
 }
 
-actual fun createBond(identifier: PebbleBleIdentifier): Boolean {
+internal actual fun createBond(identifier: PebbleBleIdentifier): Boolean {
     val objectPath = identifier.bluezObjectPath() ?: return false
     // Skip Pair() if already bonded: calling Pair() on a bonded device triggers BlueZ SMP
     // re-authentication that blocks BLE for ~12 seconds before returning AuthenticationCanceled,
@@ -89,7 +89,7 @@ actual fun createBond(identifier: PebbleBleIdentifier): Boolean {
     return true
 }
 
-actual fun getBluetoothDevicePairEvents(
+internal actual fun getBluetoothDevicePairEvents(
     context: AppContext,
     identifier: PebbleBleIdentifier,
     connectivityWatcher: ConnectivityWatcher,
@@ -161,14 +161,14 @@ actual fun getBluetoothDevicePairEvents(
     }
 }
 
-actual fun isBondedClassic(identifier: PebbleBtClassicIdentifier): Boolean = classicBondState(identifier) == true
+internal actual fun isBondedClassic(identifier: PebbleBtClassicIdentifier): Boolean = classicBondState(identifier) == true
 
 /**
  * Fork (stoandl): BlueZ's Bonded for a Classic watch, or null when BlueZ can't tell — no device object
  * (adapter off, or never discovered) or the property can't be read — so a caller doesn't take "unknown"
  * for "not bonded" and start a pairing that can only fail.
  */
-fun classicBondState(identifier: PebbleBtClassicIdentifier): Boolean? {
+internal fun classicBondState(identifier: PebbleBtClassicIdentifier): Boolean? {
     return try {
         val conn = DBusConnectionBuilder.forSystemBus().withShared(false).build()
         try {
@@ -188,7 +188,7 @@ fun classicBondState(identifier: PebbleBtClassicIdentifier): Boolean? {
     }
 }
 
-actual fun createBondClassic(identifier: PebbleBtClassicIdentifier): Boolean {
+internal actual fun createBondClassic(identifier: PebbleBtClassicIdentifier): Boolean {
     // Device1.Pair() over the BR/EDR device object (created by the Classic scanner). The host's pairing
     // agent answers the Numeric-Comparison passkey (stoandl's asks the user via ConfirmPairing on a
     // Pair/Repair window, accepts otherwise); the user confirms the matching code ON THE WATCH. Blocks
@@ -219,7 +219,7 @@ actual fun createBondClassic(identifier: PebbleBtClassicIdentifier): Boolean {
     }
 }
 
-actual fun getBluetoothClassicDevicePairEvents(
+internal actual fun getBluetoothClassicDevicePairEvents(
     context: AppContext,
     identifier: PebbleBtClassicIdentifier,
 ): Flow<BluetoothClassicDevicePairEvent> = emptyFlow()

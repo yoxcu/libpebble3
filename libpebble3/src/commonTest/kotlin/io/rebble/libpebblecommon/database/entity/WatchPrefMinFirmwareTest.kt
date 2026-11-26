@@ -95,14 +95,25 @@ class WatchPrefMinFirmwareTest {
         val expected = mapOf(
             "lightPreset" to WatchPrefMinFirmware(4, 22),
             "lightDynamicMode" to WatchPrefMinFirmware(4, 22),
-            "language" to WatchPrefMinFirmware(4, 28),
             "musicShowAlbumArt" to WatchPrefMinFirmware(4, 34),
             "dndAutoDismiss" to WatchPrefMinFirmware(4, 37),
             "unitsWind" to WatchPrefMinFirmware(4, 37),
             "systemTextSize" to WatchPrefMinFirmware(4, 39),
             "notifTextSize" to WatchPrefMinFirmware(4, 39),
             "dndNotificationBacklight" to WatchPrefMinFirmware(4, 41),
-        )
+            "lightColorDayNightEnabled" to WatchPrefMinFirmware(4, 42),
+            "lightColorNight" to WatchPrefMinFirmware(4, 42),
+            "lightColorSunriseMinute" to WatchPrefMinFirmware(4, 42),
+            "lightColorSunsetMinute" to WatchPrefMinFirmware(4, 42),
+            "notifRespectPhoneSilence" to WatchPrefMinFirmware(4, 44),
+            "unitsTemperature" to WatchPrefMinFirmware(4, 45),
+            "notifDismissalSync" to WatchPrefMinFirmware(4, 46),
+        ) + listOf(
+            // PebbleOS main 6f2f323b2: first in the release after v4.47.0 cut from main (see FW_AFTER_4_47)
+            "touchEnabled", "touchNavMenuEnabled", "speakerMuted", "dndMuteSpeaker", "speakerVolume",
+            "darkMode", "darkModeSchedule", "themeHighlightColor", "legacyAppRenderMode", "notifGroupingRange",
+            "notifStatusBarStyle", "activityInsightsStyle", "vibeScoreHourly", "vibeScoreOnDisconnect",
+        ).associateWith { WatchPrefMinFirmware(4, 48) }
         val gated = WatchPref.enumeratePrefs().mapNotNull { p -> p.minFirmware?.let { p.id to it } }.toMap()
         assertEquals(expected, gated)
     }
@@ -118,9 +129,12 @@ class WatchPrefMinFirmwareTest {
         val albumArt = item(BoolWatchPref.MusicShowAlbumArt, "1")
         assertNull(albumArt.value(params("v4.33.2")))
         assertNotNull(albumArt.value(params("v4.34.0")))
-        val language = item(EnumWatchPref.Language, WatchLanguage.entries.first().code.toString())
-        assertNull(language.value(params("v4.27.4")))
-        assertNotNull(language.value(params("v4.28.0")))
+        val temperature = item(EnumWatchPref.Temperature, TemperatureUnits.FromDistance.code.toString())
+        assertNull(temperature.value(params("v4.44.2")))
+        assertNotNull(temperature.value(params("v4.45.0")))
+        val touch = item(BoolWatchPref.TouchEnabled, "1")
+        assertNull(touch.value(params("v4.47.3")))
+        assertNotNull(touch.value(params("v4.48.0")))
     }
 
     @Test

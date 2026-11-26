@@ -2,31 +2,66 @@ package coredevices.ring.service
 
 import CommonRoutes
 import co.touchlab.kermit.Logger
+import coreapp.ring.generated.resources.Res
+import coreapp.ring.generated.resources.index_notif_action_error
+import coreapp.ring.generated.resources.index_notif_agent_error
+import coreapp.ring.generated.resources.index_notif_alarm_set
+import coreapp.ring.generated.resources.index_notif_answered
+import coreapp.ring.generated.resources.index_notif_assistant_complete
+import coreapp.ring.generated.resources.index_notif_calendar_added
+import coreapp.ring.generated.resources.index_notif_email_to_me
+import coreapp.ring.generated.resources.index_notif_evicted_text
+import coreapp.ring.generated.resources.index_notif_evicted_title
+import coreapp.ring.generated.resources.index_notif_legacy_text
+import coreapp.ring.generated.resources.index_notif_legacy_title
+import coreapp.ring.generated.resources.index_notif_no_audio_text
+import coreapp.ring.generated.resources.index_notif_no_audio_title
+import coreapp.ring.generated.resources.index_notif_pairing_text
+import coreapp.ring.generated.resources.index_notif_pairing_title
+import coreapp.ring.generated.resources.index_notif_recovering_text
+import coreapp.ring.generated.resources.index_notif_recovering_title
+import coreapp.ring.generated.resources.index_notif_reminder_set
+import coreapp.ring.generated.resources.index_notif_send_to
+import coreapp.ring.generated.resources.index_notif_speech_model_pending_text
+import coreapp.ring.generated.resources.index_notif_speech_model_pending_title
+import coreapp.ring.generated.resources.index_notif_speech_model_required_text
+import coreapp.ring.generated.resources.index_notif_speech_model_required_title
+import coreapp.ring.generated.resources.index_notif_timer_set
+import coreapp.ring.generated.resources.index_notif_timer_set_no_duration
+import coreapp.ring.generated.resources.index_notif_transcribe_failed
+import coreapp.ring.generated.resources.index_notif_transfer_failed
+import coreapp.util.generated.resources.Res as UtilRes
+import coreapp.util.generated.resources.error
 import coredevices.indexai.data.entity.MessageRole
 import coredevices.indexai.data.entity.RecordingEntryEntity
 import coredevices.indexai.data.entity.RecordingEntryErrorType
 import coredevices.indexai.data.entity.RecordingEntryStatus
 import coredevices.indexai.data.entity.isAnswer
 import coredevices.indexai.database.dao.ConversationMessageDao
-import coredevices.mcp.data.SemanticResult
-import coredevices.ring.data.IndexTimestamp
-import coredevices.ring.data.InflightIndexNotification
-import coredevices.ring.agent.integrations.providers.IntegrationProviderRepository
-import coredevices.ring.data.NoteShortcutType
 import coredevices.libindex.database.entity.RingTransfer
 import coredevices.libindex.database.entity.RingTransferStatus
+import coredevices.libindex.database.repository.RingTransferRepository
+import coredevices.mcp.data.SemanticResult
+import coredevices.mcp.data.isConfirmationRequest
+import coredevices.ring.agent.integrations.providers.IntegrationProvider
+import coredevices.ring.agent.integrations.providers.IntegrationProviderRepository
+import coredevices.ring.agent.integrations.providers.LegacyDestinations
+import coredevices.ring.data.IndexTimestamp
+import coredevices.ring.data.InflightIndexNotification
+import coredevices.ring.data.NoteShortcutType
 import coredevices.ring.data.entity.room.TraceEventData
 import coredevices.ring.database.Preferences
 import coredevices.ring.database.room.repository.RecordingRepository
-import coredevices.libindex.database.repository.RingTransferRepository
 import coredevices.ring.ui.UITimeUtil
 import coredevices.ring.ui.components.chat.actionText
 import coredevices.ring.ui.navigation.RingRoutes
 import coredevices.ring.util.trace.RingTraceSession
+import coredevices.util.BugReportContext
 import coredevices.util.Platform
 import coredevices.util.isAndroid
 import coredevices.util.transcription.LocalTranscriptionService
 import coredevices.util.transcription.SpeechModelPrompt
+import io.ktor.http.encodeURLParameter
 import io.ktor.utils.io.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
@@ -40,7 +75,6 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -59,9 +93,11 @@ import kotlinx.datetime.format.char
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.DurationUnit
 import kotlin.time.Instant
+import org.jetbrains.compose.resources.getString
 
 data class GenericNotification(
     val id: Int,
@@ -95,6 +131,8 @@ sealed interface NotificationProgress {
 
 // Fixed id so repeated prompts replace the visible notification rather than stack.
 internal const val SPEECH_MODEL_PROMPT_NOTIFICATION_ID = 5
+internal const val LEGACY_DESTINATION_NOTIFICATION_ID = 6
+internal val COLLECTIONS_EVICTED_NOTIFICATION_ID = "index_collections_evicted".hashCode()
 
 expect class PlatformIndexNotificationManager{
     fun notify(notification: GenericNotification)
@@ -111,13 +149,17 @@ class IndexNotificationManager(
     private val trace: RingTraceSession,
     private val platform: Platform,
     private val localTranscription: LocalTranscriptionService?,
+    private val legacyDestinations: LegacyDestinations,
 ) {
     companion object {
         private val logger = Logger.withTag("IndexNotificationManager")
         private const val DEEP_LINK_URI = "pebble://navbar/index"
+        private const val FAQ_URL = "https://help.repebble.com/en/articles/15900461-index-01-faq-and-tips"
+        private const val RESET_URL = "https://help.repebble.com/en/articles/15724430-hard-resets-how-to-fix-most-problems-on-index-01"
         private val BUG_REPORT_DEBOUNCE = 1.minutes
         private val PAIRING_ISSUE_DEBOUNCE = 30.minutes
         private val SPEECH_MODEL_PROMPT_DEBOUNCE = 5.minutes
+        private val LEGACY_DESTINATION_DEBOUNCE = 24.hours
         private val ACTION_NOTIFICATION_TIMEOUT = 5.minutes
     }
     private val mapMutex = Mutex() // Guards the three mutable maps below
@@ -152,7 +194,7 @@ class IndexNotificationManager(
                 return InflightIndexNotification.Discarded(notifId, timestamp)
             }
             RingTransferStatus.Failed -> {
-                return InflightIndexNotification.Error(notifId, timestamp, "Transfer failed")
+                return InflightIndexNotification.Error(notifId, timestamp, getString(Res.string.index_notif_transfer_failed))
             }
             else -> {} // Continue to process
         }
@@ -172,13 +214,13 @@ class IndexNotificationManager(
                 )
             }
             RecordingEntryStatus.agent_error -> {
-                return InflightIndexNotification.Error(notifId, timestamp, entry.error ?: "Agent processing error")
+                return InflightIndexNotification.Error(notifId, timestamp, entry.error ?: getString(Res.string.index_notif_agent_error))
             }
             RecordingEntryStatus.transcription_error -> {
                 return if (entry.errorType == RecordingEntryErrorType.no_speech) {
                     InflightIndexNotification.NoSpeech(notifId, timestamp)
                 } else {
-                    InflightIndexNotification.Error(notifId, timestamp, "Unable to transcribe Index recording")
+                    InflightIndexNotification.Error(notifId, timestamp, getString(Res.string.index_notif_transcribe_failed))
                 }
             }
             RecordingEntryStatus.completed -> {} // Continue to process
@@ -192,7 +234,7 @@ class IndexNotificationManager(
         val actions = messages
             .filter { it.document.role == MessageRole.tool }
             .mapNotNull { it.document.semantic_result }
-            .filter { it !is SemanticResult.RequiresConfirmation }
+            .filterNot { it.isConfirmationRequest }
         val answer = messages.lastOrNull { it.document.isAnswer }?.document?.content?.takeIf { it.isNotBlank() }
 
         return when {
@@ -363,7 +405,7 @@ class IndexNotificationManager(
                                                     if (lastAction.userErrorMessage != null) {
                                                         appendLine(lastAction.userErrorMessage)
                                                     } else {
-                                                        appendLine("Error performing action")
+                                                        appendLine(getString(Res.string.index_notif_action_error))
                                                     }
                                                 }
                                                 is SemanticResult.TaskCreation if (lastAction.deadline != null) -> {
@@ -373,13 +415,13 @@ class IndexNotificationManager(
                                                     val humanDate = UITimeUtil.humanDate(dateTime.date)
                                                     val humanTime = dateTime.time.format(UITimeUtil.timeFormat())
 
-                                                    appendLine("Reminder set for ${humanDate}, ${humanTime}")
+                                                    appendLine(getString(Res.string.index_notif_reminder_set, humanDate, humanTime))
                                                     appendLine()
                                                     appendLine(lastAction.title)
                                                 }
                                                 is SemanticResult.AlarmCreation -> {
                                                     val time = lastAction.fireTime
-                                                    appendLine("Alarm set for ${time.format(UITimeUtil.timeFormat())}")
+                                                    appendLine(getString(Res.string.index_notif_alarm_set, time.format(UITimeUtil.timeFormat())))
                                                 }
                                                 is SemanticResult.CalendarEventCreation -> {
                                                     val dateTime = lastAction.startTime.toLocalDateTime(
@@ -387,7 +429,7 @@ class IndexNotificationManager(
                                                     )
                                                     val humanDate = UITimeUtil.humanDate(dateTime.date)
                                                     val humanTime = dateTime.time.format(UITimeUtil.timeFormat())
-                                                    appendLine("Added to calendar for ${humanDate}, ${humanTime}")
+                                                    appendLine(getString(Res.string.index_notif_calendar_added, humanDate, humanTime))
                                                     appendLine()
                                                     appendLine(lastAction.title)
                                                 }
@@ -395,9 +437,9 @@ class IndexNotificationManager(
                                                     val requested = lastAction.requestedDuration
                                                     val time = lastAction.fireTime.toLocalDateTime(TimeZone.currentSystemDefault())
                                                     if (requested != null) {
-                                                        appendLine("$requested timer set, ending at ${time.time.format(UITimeUtil.timeFormat())}")
+                                                        appendLine(getString(Res.string.index_notif_timer_set, requested.toString(), time.time.format(UITimeUtil.timeFormat())))
                                                     } else {
-                                                        appendLine("Timer set to end at ${time.time.format(UITimeUtil.timeFormat())}")
+                                                        appendLine(getString(Res.string.index_notif_timer_set_no_duration, time.time.format(UITimeUtil.timeFormat())))
                                                     }
                                                 }
                                                 is SemanticResult.MessageSent -> {
@@ -414,9 +456,9 @@ class IndexNotificationManager(
                                     id = notification.id,
                                     title = when {
                                         prefs.debugDetailsEnabled.value -> notification.userText
-                                        notification.answer != null -> "Answered"
+                                        notification.answer != null -> getString(Res.string.index_notif_answered)
                                         else -> notification.actionsTaken.lastOrNull()?.actionText()
-                                            ?: "Assistant complete"
+                                            ?: getString(Res.string.index_notif_assistant_complete)
                                     },
                                     contentText = contentText,
                                     inProgress = null,
@@ -432,15 +474,15 @@ class IndexNotificationManager(
                                         notification.shortcutAction.let { action ->
                                             when (action) {
                                                 NoteShortcutType.SendToMe -> NotificationAction(
-                                                    "Email to me",
+                                                    getString(Res.string.index_notif_email_to_me),
                                                     "pebblecore://index-link/send-to-me?recordingId=${notification.recordingId}"
                                                 )
                                                 is NoteShortcutType.SendToNoteProvider -> NotificationAction(
-                                                    "Send to ${providers.shortcutDestinationTitle(action)}",
+                                                    getString(Res.string.index_notif_send_to, providers.shortcutDestinationTitle(action).orEmpty()),
                                                     "pebblecore://index-link/send-to-note-provider?recordingId=${notification.recordingId}&provider=${action.providerId}"
                                                 )
                                                 is NoteShortcutType.SendToReminderProvider -> NotificationAction(
-                                                    "Send to ${providers.shortcutDestinationTitle(action)}",
+                                                    getString(Res.string.index_notif_send_to, providers.shortcutDestinationTitle(action).orEmpty()),
                                                     "pebblecore://index-link/send-to-reminder-provider?recordingId=${notification.recordingId}&provider=${action.providerId}"
                                                 )
                                             }
@@ -451,8 +493,8 @@ class IndexNotificationManager(
                             is InflightIndexNotification.NoSpeech -> {
                                 GenericNotification(
                                     id = notification.id,
-                                    title = "No audio detected",
-                                    contentText = "No speech was detected in your Index 01 recording.",
+                                    title = getString(Res.string.index_notif_no_audio_title),
+                                    contentText = getString(Res.string.index_notif_no_audio_text),
                                     inProgress = null,
                                     localOnly = false,
                                     deepLink = DEEP_LINK_URI
@@ -461,7 +503,7 @@ class IndexNotificationManager(
                             is InflightIndexNotification.Error -> {
                                 GenericNotification(
                                     id = notification.id,
-                                    title = "Error",
+                                    title = getString(UtilRes.string.error),
                                     contentText = notification.message,
                                     inProgress = null,
                                     localOnly = false,
@@ -517,7 +559,9 @@ class IndexNotificationManager(
 
     suspend fun sendBugReportPrompt(
         title: String,
-        content: String
+        content: String,
+        context: String? = null,
+        reportText: String? = null
     ) {
         val now = Clock.System.now()
         lastBugReportPrompt?.let { last ->
@@ -533,7 +577,15 @@ class IndexNotificationManager(
             contentText = content,
             inProgress = null,
             localOnly = false,
-            deepLink = "pebblecore://deep-link/bug-report?pebble=false"
+            deepLink = buildString {
+                append("pebblecore://deep-link/bug-report?pebble=false")
+                context?.let {
+                    append("&context=${BugReportContext.encodeBugReportContext(context)}")
+                }
+                reportText?.let {
+                    append("&text=${reportText.encodeURLParameter()}")
+                }
+            }
         )
         platformIndexNotificationManager.notify(notif)
     }
@@ -558,6 +610,7 @@ class IndexNotificationManager(
 
     suspend fun processRingSyncTransferNotifications(events: Flow<RingEvent>) = coroutineScope {
         launch { processFirmwareUpdateNotifications(events) }
+        launch { processCollectionsEvictedNotifications(events) }
         // Skip pairing issue notifications on iOS - we seem to get false positives from the OS
         // causing confusion/spam
         if (platform.isAndroid) {
@@ -578,6 +631,20 @@ class IndexNotificationManager(
         }
     }
 
+    // Runs for the whole process, not just while the ring service is up: legacy destinations
+    // are also reached from shares, shortcuts and typed notes.
+    // The settings badge carries the reminder between uses, so one nag a day per provider.
+    suspend fun notifyLegacyDestinationUse() {
+        val lastPrompt = mutableMapOf<String, Instant>()
+        legacyDestinations.legacyUse.collect { provider ->
+            val now = Clock.System.now()
+            val last = lastPrompt[provider.id]
+            if (last != null && now - last < LEGACY_DESTINATION_DEBOUNCE) return@collect
+            lastPrompt[provider.id] = now
+            platformIndexNotificationManager.notify(legacyDestinationNotification(provider))
+        }
+    }
+
     // Leading-edge debounce: the ring scans continuously, so a lost pairing can be
     // reported repeatedly. Notify once, then suppress repeats for a window.
     private suspend fun processPairingIssueNotifications(events: Flow<RingEvent>) {
@@ -594,11 +661,25 @@ class IndexNotificationManager(
                 platformIndexNotificationManager.notify(
                     GenericNotification(
                         id = nextNotificationId(),
-                        title = "Index 01 Pairing Issue",
-                        contentText = "Your Index 01 requires re-pairing to function correctly.",
+                        title = getString(Res.string.index_notif_pairing_title),
+                        contentText = getString(Res.string.index_notif_pairing_text),
                         inProgress = null,
                         localOnly = false,
-                        deepLink = DEEP_LINK_URI
+                        deepLink = RESET_URL
+                    )
+                )
+            }
+    }
+
+    private suspend fun processCollectionsEvictedNotifications(events: Flow<RingEvent>) {
+        events.filterIsInstance<RingEvent.CollectionsEvicted>()
+            .collect {
+                platformIndexNotificationManager.notify(
+                    GenericNotification(
+                        id = COLLECTIONS_EVICTED_NOTIFICATION_ID,
+                        title = getString(Res.string.index_notif_evicted_title),
+                        contentText = getString(Res.string.index_notif_evicted_text),
+                        deepLink = FAQ_URL
                     )
                 )
             }
@@ -611,37 +692,20 @@ class IndexNotificationManager(
                 when (it) {
                     is RingEvent.FirmwareUpdate.Started -> {
                         val notifId = nextNotificationId()
-                        val notif = GenericNotification(
-                            id = notifId,
-                            title = "Updating Index 01 Firmware",
-                            contentText = "Updating to version ${it.newVersion}",
-                            inProgress = NotificationProgress.Indeterminate,
-                            localOnly = false
-                        )
-                        inProgressUpdate = notif
-                        platformIndexNotificationManager.notify(notif)
+                        if (it.isFailsafe) {
+                            val notif = GenericNotification(
+                                id = notifId,
+                                title = getString(Res.string.index_notif_recovering_title),
+                                contentText = getString(Res.string.index_notif_recovering_text),
+                                inProgress = NotificationProgress.Indeterminate,
+                                localOnly = true
+                            )
+                            inProgressUpdate = notif
+                            platformIndexNotificationManager.notify(notif)
+                        }
                     }
-                    is RingEvent.FirmwareUpdate.Success -> {
-                        val notif = GenericNotification(
-                            id = inProgressUpdate?.id ?: nextNotificationId(),
-                            title = "Index 01 Firmware Updated",
-                            contentText = "Successfully updated to version ${it.newVersion}",
-                            inProgress = null,
-                            localOnly = false
-                        )
-                        platformIndexNotificationManager.notify(notif)
-                        inProgressUpdate = null
-                    }
-                    is RingEvent.FirmwareUpdate.Failed -> {
-                        val notif = GenericNotification(
-                            id = inProgressUpdate?.id ?: nextNotificationId(),
-                            title = "Firmware Update Failed",
-                            contentText = "Failed to update Index 01 to version ${it.newVersion}",
-                            inProgress = null,
-                            localOnly = false,
-                            deepLink = "pebblecore://deep-link/bug-report?pebble=false"
-                        )
-                        platformIndexNotificationManager.notify(notif)
+                    is RingEvent.FirmwareUpdate.Success, is RingEvent.FirmwareUpdate.Failed -> {
+                        inProgressUpdate?.let { notif -> platformIndexNotificationManager.cancel(notif.id) }
                         inProgressUpdate = null
                     }
                     is RingEvent.FirmwareUpdate.NotStarted -> {
@@ -654,19 +718,24 @@ class IndexNotificationManager(
     }
 }
 
-internal fun speechModelPromptNotification(prompt: SpeechModelPrompt): GenericNotification = when (prompt) {
+internal suspend fun legacyDestinationNotification(provider: IntegrationProvider): GenericNotification = GenericNotification(
+    id = LEGACY_DESTINATION_NOTIFICATION_ID,
+    title = getString(Res.string.index_notif_legacy_title, provider.title),
+    contentText = getString(Res.string.index_notif_legacy_text, provider.title),
+    deepLink = RingRoutes.SETTINGS_DEEP_LINK,
+)
+
+internal suspend fun speechModelPromptNotification(prompt: SpeechModelPrompt): GenericNotification = when (prompt) {
     is SpeechModelPrompt.DownloadRequired -> GenericNotification(
         id = SPEECH_MODEL_PROMPT_NOTIFICATION_ID,
-        title = "Speech model download required",
-        contentText = "Recordings can't be transcribed on this phone until the speech model is " +
-            "downloaded. Tap to download it.",
+        title = getString(Res.string.index_notif_speech_model_required_title),
+        contentText = getString(Res.string.index_notif_speech_model_required_text),
         deepLink = CommonRoutes.SPEECH_MODEL_DOWNLOAD_DEEP_LINK,
     )
     is SpeechModelPrompt.DownloadPending -> GenericNotification(
         id = SPEECH_MODEL_PROMPT_NOTIFICATION_ID,
-        title = "Speech model still downloading",
-        contentText = "Recordings can't be transcribed until the download finishes. Check you " +
-            "aren't on a metered connection, or switch to cloud speech recognition until it completes.",
+        title = getString(Res.string.index_notif_speech_model_pending_title),
+        contentText = getString(Res.string.index_notif_speech_model_pending_text),
         deepLink = CommonRoutes.SPEECH_MODEL_DOWNLOAD_DEEP_LINK,
     )
 }

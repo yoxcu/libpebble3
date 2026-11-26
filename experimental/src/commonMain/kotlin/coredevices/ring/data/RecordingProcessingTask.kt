@@ -31,6 +31,8 @@ sealed interface ProcessingTask {
     ) : ProcessingTask
     data class TextRecording(
         val transcription: String,
+        /** The ring gesture [transcription] stands in for: a click's agent command, or typed text sent as Hold or Click & Hold. */
+        val buttonSequence: String? = null,
         override val created: Instant = Clock.System.now()
     ) : ProcessingTask
 }

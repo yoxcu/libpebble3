@@ -1,25 +1,28 @@
 package io.rebble.libpebblecommon.js
 
 import co.touchlab.kermit.Logger
+import io.ktor.client.HttpClient
 import io.rebble.libpebblecommon.NotificationConfigFlow
 import io.rebble.libpebblecommon.connection.AppContext
-import io.rebble.libpebblecommon.connection.LibPebble
 import io.rebble.libpebblecommon.database.entity.LockerEntry
+import io.rebble.libpebblecommon.js.JsEngine.Companion.proxyJs
 import io.rebble.libpebblecommon.metadata.pbw.appinfo.PbwAppInfo
-import io.rebble.libpebblecommon.plugin.PluginRegistry
 import io.rebble.libpebblecommon.permissions.AppPermissions
+import io.rebble.libpebblecommon.permissions.DataUsageRecorder
+import io.rebble.libpebblecommon.permissions.NetworkAccess
 import io.rebble.libpebblecommon.permissions.NetworkGate
-import io.rebble.libpebblecommon.permissions.RunningApps
+import io.rebble.libpebblecommon.plugin.PluginClient
+import io.rebble.libpebblecommon.plugin.PluginRegistry
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
@@ -38,9 +41,15 @@ import org.graalvm.polyglot.PolyglotException
 import org.graalvm.polyglot.Source
 import java.lang.reflect.Modifier
 
-class GraalJsRunner(
+/**
+ * PKJS on GraalJS: the JVM counterpart of Android's `WebViewJsRunner` and iOS's
+ * `JavascriptCoreJsRunner`, built by [io.rebble.libpebblecommon.di.pkjsPlatformModule] from the
+ * same parameters. XHR goes through [JvmXMLHTTPRequestManager] (the JDK client, per session),
+ * WebSocket through upstream's shared [WebSocketManager] on the graph's [httpClient], both gated by
+ * the app's [networkAccess] and counted in [dataUsage].
+ */
+internal class GraalJsRunner(
     private val appContext: AppContext,
-    private val libPebble: LibPebble,
     private val jsTokenUtil: JsTokenUtil,
     device: CompanionAppDevice,
     private val scope: CoroutineScope,
@@ -54,10 +63,12 @@ class GraalJsRunner(
     private val notificationConfigFlow: NotificationConfigFlow,
     private val pluginRegistry: PluginRegistry,
     private val permissions: AppPermissions,
-    private val runningApps: RunningApps,
+    private val pluginClient: PluginClient,
+    httpClient: HttpClient,
+    private val dataUsage: DataUsageRecorder,
 ) : JsRunner(appInfo, lockerEntry, jsPath, device, urlOpenRequests) {
 
-    override val networkAccess = NetworkGate(permissions, appInfo.shortName, Uuid.parse(appInfo.uuid))
+    override val networkAccess: NetworkAccess = NetworkGate(permissions, appInfo.shortName, Uuid.parse(appInfo.uuid))
 
     private val jsExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(null, r, "JSRunner-${appInfo.uuid}", 4 * 1024 * 1024)
@@ -71,11 +82,24 @@ class GraalJsRunner(
     @Volatile private var xhrManager: JvmXMLHTTPRequestManager? = null
     private val logger = Logger.withTag("GraalJsRunner-${appInfo.longName}")
 
+    /**
+     * What [webSockets] evaluates, in order, on the JS thread (it calls back from the socket's
+     * coroutine): open before message before close, as Android queues them for its WebView.
+     */
+    private val nativeEvals = Channel<String>(Channel.UNLIMITED)
+    @Volatile private var nativeEvalJob: Job? = null
+    private val webSockets = WebSocketManager(
+        scope, { js -> nativeEvals.trySend(js) }, httpClient, Uuid.parse(appInfo.uuid), networkAccess, dataUsage,
+    )
+
     private val evalFn: (String) -> Unit = { js ->
         try {
             jsContext?.eval("js", js)
         } catch (e: PolyglotException) {
-            if (!e.isInterrupted) logger.e(e) { "JS callback error: ${e.message}" }
+            if (!e.isInterrupted && !e.isCancelled) logger.e(e) { "JS callback error: ${e.message}" }
+        } catch (e: IllegalStateException) {
+            // Closed under us by stop()'s cancel fallback.
+            if (jsContext != null) throw e
         }
     }
 
@@ -87,15 +111,15 @@ class GraalJsRunner(
             jsContext = ctx
 
             val bindings = ctx.getBindings("js")
-            val xhrManager = JvmXMLHTTPRequestManager(jsScope, jsThread, evalFn, appInfo, networkAccess)
+            val xhrManager = JvmXMLHTTPRequestManager(jsScope, jsThread, evalFn, appInfo, networkAccess, dataUsage)
             this@GraalJsRunner.xhrManager = xhrManager
             val timeoutManager = JvmJSTimeout(jsScope, jsThread, evalFn)
-            val pkjsIface = JvmPKJSInterface(this@GraalJsRunner, device, libPebble, jsTokenUtil)
+            val pkjsIface = JvmPKJSInterface(this@GraalJsRunner, device, remoteTimelineEmulator, jsTokenUtil)
             val privatePkjsIface = JvmPrivatePKJSInterface(
                 this@GraalJsRunner, device, jsScope,
                 _outgoingAppMessages, logMessages, jsTokenUtil,
                 remoteTimelineEmulator, httpInterceptorManager, notificationConfigFlow, pluginRegistry,
-                permissions, runningApps,
+                permissions, pluginClient,
             )
             val localStorage = GraalJSLocalStorageInterface(appInfo.uuid, appContext)
 
@@ -105,8 +129,13 @@ class GraalJsRunner(
             bindings.putMember("_Timeout", timeoutManager)
             bindings.putMember("_PebbleGeo", GraalGeolocationInterface(jsScope, this@GraalJsRunner))
             bindings.putMember("localStorage", localStorage)
+            // Reaches only the JsEngineInterfaces listed here, through their proxy (JsEngine's own).
+            bindings.putMember(JsEngine.DISPATCH_NAMESPACE, JsEngineDispatcher(listOf(webSockets), logger))
 
             SHIMS.forEach(ctx::eval)
+            // After base64.js (binary frames cross as base64). The engine caches the parse by content.
+            ctx.eval(jsSource("websocket.js", webSockets.proxyJs() + WEBSOCKET_JS))
+            nativeEvalJob = jsScope.launch { for (js in nativeEvals) evalFn(js) }
         }
         loadAppJs(jsPath.toString())
     }
@@ -179,9 +208,12 @@ class GraalJsRunner(
         return true
     }
 
-    override suspend fun signalReady() = eval("signalReady()")
+    override suspend fun signalReady(): Unit = eval("signalReady()")
 
-    override suspend fun signalWebviewClosed(data: String?) =
+    /** [json] as a JS string, which startup.js parses (and whose base64 `data` it turns into an ArrayBuffer). */
+    override suspend fun signalAudioStream(json: String): Unit = eval("signalAudioStream(${jsStringArg(json)})")
+
+    override suspend fun signalWebviewClosed(data: String?): Unit =
         eval("signalWebviewClosedEvent(${jsStringArg(data)})")
 
     override suspend fun signalInterceptResponse(callbackId: String, result: InterceptResponse) {
@@ -211,7 +243,7 @@ class GraalJsRunner(
      * [json] is already JSON; it goes through [jsStringArg] + `JSON.parse` rather than being
      * spliced in raw (as Android/iOS do), so a malformed payload is a parse error, not code.
      */
-    override suspend fun signalConfigMessage(requestId: Int, json: String) =
+    override suspend fun signalConfigMessage(requestId: Int, json: String): Unit =
         eval("signalConfigMessageEvent($requestId, JSON.parse(${jsStringArg(json)}))")
 
     override fun debugForceGC() { /* GraalJS does not expose GC control */ }
@@ -239,7 +271,10 @@ class GraalJsRunner(
                 logger.e(e) { "Error closing Graal context" }
             } finally {
                 // Always, even if closing failed: the non-daemon JS thread must not outlive the app, nor the
-                // XHR client's selector thread (a wakeup every 3 s) the session.
+                // XHR client's selector thread (a wakeup every 3 s) the session, nor a socket.
+                nativeEvalJob?.cancel()
+                nativeEvals.close()
+                webSockets.close()
                 xhrManager?.close()
                 jsThread.close()
                 jsExecutor.shutdown()
@@ -286,22 +321,22 @@ class GraalJsRunner(
 }
 
 /**
- * JVM `navigator.geolocation` bridge, symmetric with Android's [WebViewGeolocationInterface] and
+ * JVM `navigator.geolocation` bridge, symmetric with Android's `WebViewGeolocationInterface` and
  * iOS's `JSCGeolocationInterface`: the shared [GeolocationInterface] does all the work (callback-id
  * bookkeeping, permission check, dispatching results back into the JS context via `_PebbleGeoCB`),
- * delegating the actual fix to the Koin-injected `SystemGeolocation`. On JVM that binding is a no-op
- * by default — a host (e.g. stoandl) overrides it with a real provider (GeoClue) to make this live.
+ * delegating the actual fix to the Koin-bound `SystemGeolocation`, which the JVM host supplies
+ * (stoandl: GeoClue).
  *
  * Which of its methods JS may call is listed in [PKJS_HOST_API] (Android's `@JavascriptInterface`).
  */
-class GraalGeolocationInterface(
+internal class GraalGeolocationInterface(
     scope: CoroutineScope,
     jsRunner: JsRunner,
 ) : GeolocationInterface(scope, jsRunner::eval, Uuid.parse(jsRunner.appInfo.uuid))
 
 /**
  * The host members PKJS may use on each object [GraalJsRunner.start] binds: exactly what the JVM
- * shims (BOOTSTRAP_JS, startup.js, XMLHTTPRequest.js, JSTimeout.js) call, plus the Storage API app
+ * shims (BOOTSTRAP_JS, startup.js, XMLHTTPRequest.js, JSTimeout.js, the WebSocket proxy) call, plus the Storage API app
  * JS calls on `localStorage` directly. The JVM counterpart of Android's `@JavascriptInterface` and
  * iOS's interface maps. `HostAccess.ALL` exposed every public member instead, `getClass()` included,
  * and through it the class loader and reflection (and `_PebbleGeo.getKoin()`, the whole DI graph):
@@ -316,7 +351,7 @@ private val PKJS_HOST_API: Map<Class<*>, Set<String>> = mapOf(
         "sendAppMessageString", "getTimelineTokenAsync", "getActivePebbleWatchInfo",
         "insertTimelinePin", "deleteTimelinePin", "subscribeToSource", "unsubscribeSource",
         "enumeratePlugins", "invokeAction", "configMessageReply", "sendConfigMessage",
-        "shouldIntercept", "onIntercepted",
+        "shouldIntercept", "onIntercepted", "queryPermission",
     ),
     JvmXMLHTTPRequestManager::class.java to setOf("getXHRInstanceID", "open", "setRequestHeader", "send", "abort"),
     JvmJSTimeout::class.java to setOf("setTimeout", "clearTimeout", "setInterval", "clearInterval"),
@@ -324,6 +359,8 @@ private val PKJS_HOST_API: Map<Class<*>, Set<String>> = mapOf(
         "getRequestCallbackID", "getWatchCallbackID", "getCurrentPosition", "watchPosition", "clearWatch",
     ),
     GraalJSLocalStorageInterface::class.java to setOf("getItem", "setItem", "removeItem", "clear", "key"),
+    // `__jsEngineDispatch`: the WebSocket proxy's one way out, as in a plugin's JsEngine.
+    JsEngineDispatcher::class.java to setOf("dispatch"),
 )
 
 private val PKJS_HOST_ACCESS: HostAccess by lazy {

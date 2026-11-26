@@ -7,11 +7,14 @@ import android.app.Dialog
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.Gravity
 import android.view.KeyEvent
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.ProfileStore
@@ -23,6 +26,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+import coreapp.pebble.generated.resources.Res
+import coreapp.pebble.generated.resources.web_sign_in_title
+import coreapp.util.generated.resources.Res as UtilRes
+import coreapp.util.generated.resources.cancel
+import org.jetbrains.compose.resources.getString
 
 // Android WebViews share one process-global cookie jar, so the sign-in runs in a dedicated WebView
 // profile with its own jar instead. Without multi-profile support the feature is disabled upstream
@@ -38,10 +46,12 @@ internal actual suspend fun performWebSignIn(
     uiContext: PlatformUiContext,
     request: WebSignInRequest,
 ): Map<String, String>? = mutex.withLock {
-    withContext(Dispatchers.Main) { capture(uiContext.activity, request) }
+    val title = getString(Res.string.web_sign_in_title, request.domain)
+    val cancelLabel = getString(UtilRes.string.cancel)
+    withContext(Dispatchers.Main) { capture(uiContext.activity, request, title, cancelLabel) }
 }
 
-private suspend fun capture(activity: Activity, request: WebSignInRequest): Map<String, String>? =
+private suspend fun capture(activity: Activity, request: WebSignInRequest, title: String, cancelLabel: String): Map<String, String>? =
     suspendCancellableCoroutine { cont ->
         var completed = false
         lateinit var view: WebSignInView
@@ -56,7 +66,7 @@ private suspend fun capture(activity: Activity, request: WebSignInRequest): Map<
             if (cont.isActive) cont.resume(value)
         }
 
-        view = WebSignInView(activity, request, onCaptured = { finish(it) }, onCancelled = { finish(null) })
+        view = WebSignInView(activity, request, title, cancelLabel, onCaptured = { finish(it) }, onCancelled = { finish(null) })
         dialog.setContentView(view.rootView)
         dialog.setOnCancelListener { finish(null) }
         dialog.show()
@@ -67,6 +77,8 @@ private suspend fun capture(activity: Activity, request: WebSignInRequest): Map<
 private class WebSignInView(
     private val activity: Activity,
     private val request: WebSignInRequest,
+    private val title: String,
+    private val cancelLabel: String,
     private val onCaptured: (Map<String, String>) -> Unit,
     private val onCancelled: () -> Unit,
 ) {
@@ -79,17 +91,49 @@ private class WebSignInView(
             if (!finished && !check()) handler.postDelayed(this, POLL_INTERVAL_MS)
         }
     }
-    private val webView = createWebView()
+    private val pages = mutableListOf<WebView>()
+    private val pageContainer = FrameLayout(activity)
+    private val webView: WebView = createWebView().also {
+        pages.add(it)
+        pageContainer.addView(it, FrameLayout.LayoutParams(-1, -1))
+    }
     val rootView = createRootView()
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView() = WebView(activity).apply {
+    private fun createWebView(): WebView = WebView(activity).apply {
         WebViewCompat.setProfile(this, PROFILE)
         cookies.setAcceptCookie(true)
         cookies.setAcceptThirdPartyCookies(this, true)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
+        settings.setSupportMultipleWindows(true)
+        webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean {
+                if (finished) return false
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val popup = createWebView()
+                pages.add(popup)
+                pageContainer.addView(popup, FrameLayout.LayoutParams(-1, -1))
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                handler.post {
+                    if (window != null && window != webView && pages.remove(window)) {
+                        pageContainer.removeView(window)
+                        window.destroy()
+                    }
+                }
+            }
+        }
         webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
@@ -106,9 +150,9 @@ private class WebSignInView(
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.WHITE)
             setPadding(24, 16, 24, 16)
-            addView(Button(activity).apply { text = "Cancel"; setOnClickListener { cancel() } })
+            addView(Button(activity).apply { text = cancelLabel; setOnClickListener { cancel() } })
             addView(TextView(activity).apply {
-                text = "Sign in to ${request.domain}"
+                text = title
                 textSize = 16f
                 setTextColor(Color.BLACK)
                 setPadding(24, 0, 0, 0)
@@ -119,10 +163,19 @@ private class WebSignInView(
             setBackgroundColor(Color.WHITE)
             isFocusableInTouchMode = true
             addView(top, LinearLayout.LayoutParams(-1, -2))
-            addView(webView, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(pageContainer, LinearLayout.LayoutParams(-1, 0, 1f))
             setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    if (webView.canGoBack()) webView.goBack() else cancel()
+                    val current = pages.lastOrNull() ?: webView
+                    when {
+                        current.canGoBack() -> current.goBack()
+                        current != webView -> {
+                            pages.remove(current)
+                            pageContainer.removeView(current)
+                            current.destroy()
+                        }
+                        else -> cancel()
+                    }
                     true
                 } else false
             }
@@ -165,9 +218,13 @@ private class WebSignInView(
         cookies.removeAllCookies(null)
         cookies.flush()
         profile.webStorage.deleteAllData()
-        webView.stopLoading()
-        webView.loadUrl("about:blank")
-        webView.destroy()
+        pages.forEach { page ->
+            page.stopLoading()
+            page.loadUrl("about:blank")
+            pageContainer.removeView(page)
+            page.destroy()
+        }
+        pages.clear()
     }
 
     private fun parseCookies(header: String?): Map<String, String> =

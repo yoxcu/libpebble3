@@ -58,7 +58,7 @@ import coredevices.pebble.ui.PebbleNavBarRoutes
 import coredevices.pebble.ui.SnackbarDisplay
 import coredevices.pebble.ui.setHasSeenRingOnboarding
 import coredevices.ring.database.Preferences
-import coredevices.ring.ui.viewmodel.SettingsViewModel
+import coredevices.ring.ui.viewmodel.RingButtonViewModel
 import coredevices.util.Platform
 import coredevices.util.emailOrNull
 import coredevices.util.isAndroid
@@ -69,6 +69,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import coreapp.composeapp.generated.resources.Res
+import coreapp.composeapp.generated.resources.ring_onboarding_exit
+import coreapp.util.generated.resources.Res as UtilRes
+import coreapp.util.generated.resources.back
+import coreapp.util.generated.resources.close
+import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun RingOnboardingScreen(
@@ -77,7 +83,7 @@ fun RingOnboardingScreen(
     val preferences: Preferences = koinInject()
     val platform: Platform = koinInject()
     val settings: Settings = koinInject()
-    val viewModel = koinViewModel<SettingsViewModel>()
+    val ringButtonViewModel = koinViewModel<RingButtonViewModel>()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val snackbarDisplay =
@@ -139,7 +145,7 @@ fun RingOnboardingScreen(
                         )
                         else -> SetupStep(
                             coreNav = coreNav,
-                            viewModel = viewModel,
+                            ringButtonViewModel = ringButtonViewModel,
                             preferences = preferences,
                             snackbarDisplay = snackbarDisplay,
                             isAndroid = isAndroid,
@@ -252,7 +258,7 @@ internal fun TopBarRow(
             Icon(
                 imageVector = if (leadingIsClose) Icons.Default.Close
                 else Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = if (leadingIsClose) "Close" else "Back",
+                contentDescription = if (leadingIsClose) stringResource(UtilRes.string.close) else stringResource(UtilRes.string.back),
                 tint = LocalPalette.current.onSurface,
             )
         }
@@ -272,7 +278,7 @@ internal fun TopBarRow(
             IconButton(onClick = onTrailingClose) {
                 Icon(
                     imageVector = Icons.Default.Close,
-                    contentDescription = "Exit onboarding",
+                    contentDescription = stringResource(Res.string.ring_onboarding_exit),
                     tint = LocalPalette.current.onSurface,
                 )
             }

@@ -11,7 +11,9 @@ import io.ktor.util.encodeBase64
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
+import io.rebble.libpebblecommon.permissions.DataUsageRecorder
 import io.rebble.libpebblecommon.permissions.NetworkAccess
+import io.rebble.libpebblecommon.permissions.requestBytes
 import io.rebble.libpebblecommon.plugin.PluginNetworkVerdict
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,43 +21,57 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlin.time.Duration.Companion.minutes
 import kotlin.uuid.Uuid
 
 // RFC 6455 close codes reported to JS; Ktor keeps the abnormal one internal.
 private const val NORMAL_CLOSURE = 1000
 private const val NO_STATUS_RECEIVED = 1005
 private const val ABNORMAL_CLOSURE = 1006
+private val USAGE_REPORT_INTERVAL = 1.minutes
 
-class WebSocketManager(
+private val UPGRADE_HEADERS = setOf("host", "connection", "upgrade")
+
+internal class WebSocketManager(
     private val scope: CoroutineScope,
     private val eval: (String) -> Unit,
     private val client: HttpClient,
     private val appUuid: Uuid,
     private val networkAccess: NetworkAccess,
+    private val dataUsage: DataUsageRecorder,
 ) : JsEngineInterface, AutoCloseable {
+    // Calls arrive on the engine's bridge thread while sockets finish on the scope's.
+    private val lock = SynchronizedObject()
     private var lastInstance = 0
     private val instances = mutableMapOf<Int, Instance>()
     private val logger = Logger.withTag("WebSocketManager")
 
-    override val name = "_WebSocketManager"
-    override val methods = listOf("createInstance", "send", "close")
+    override val name: String = "_WebSocketManager"
+    override val methods: List<String> = listOf("createInstance", "send", "close")
 
     override fun dispatch(method: String, args: List<Any?>): Any? = when (method) {
-        "createInstance" -> createInstance(args[0].toString(), args.getOrNull(1)?.toString().orEmpty())
+        "createInstance" -> createInstance(
+            args[0].toString(),
+            args.getOrNull(1)?.toString().orEmpty(),
+            handshakeHeaders(args.getOrNull(2)?.toString().orEmpty()),
+        )
         "send" -> {
             val binary = when (val v = args.getOrNull(2)) {
                 is Boolean -> v
                 is Number -> v.toInt() != 0
                 else -> false
             }
-            instances[(args[0] as Number).toInt()]?.send(args[1].toString(), binary)
+            instance(args[0])?.send(args[1].toString(), binary)
             null
         }
         "close" -> {
-            instances[(args[0] as Number).toInt()]?.close(
+            instance(args[0])?.close(
                 (args.getOrNull(1) as? Number)?.toInt() ?: NORMAL_CLOSURE,
                 args.getOrNull(2)?.toString().orEmpty(),
             )
@@ -64,28 +80,43 @@ class WebSocketManager(
         else -> error("Unknown method: $method")
     }
 
-    private fun createInstance(url: String, protocols: String): Int {
-        val id = ++lastInstance
-        val instance = Instance(id, url, protocols)
-        instances[id] = instance
+    private fun instance(id: Any?) = synchronized(lock) { instances[(id as Number).toInt()] }
+
+    private fun createInstance(url: String, protocols: String, headers: Map<String, String>): Int {
+        val instance = synchronized(lock) {
+            Instance(++lastInstance, url, protocols, headers).also { instances[it.id] = it }
+        }
         instance.connect()
-        return id
+        return instance.id
     }
 
     override fun close() {
-        instances.values.forEach { it.cancel() }
-        instances.clear()
+        val all = synchronized(lock) { instances.values.toList().also { instances.clear() } }
+        all.forEach { it.cancel() }
     }
 
-    private inner class Instance(val id: Int, private val url: String, private val protocols: String) {
+    private fun handshakeHeaders(json: String): Map<String, String> =
+        runCatching { Json.decodeFromString<Map<String, String>>(json) }.getOrDefault(emptyMap())
+            .filterKeys { name ->
+                name.lowercase().let { it !in UPGRADE_HEADERS && !it.startsWith("sec-websocket-") }
+            }
+
+    private inner class Instance(
+        val id: Int,
+        private val url: String,
+        private val protocols: String,
+        private val extraHeaders: Map<String, String>,
+    ) {
         private val js = "WebSocket._instances.get($id)"
         private val outgoing = Channel<Frame>(Channel.UNLIMITED)
-        private var job: Job? = null
+        private val job = atomic<Job?>(null)
 
         private val session = atomic<DefaultClientWebSocketSession?>(null)
+        private val sentBytes = atomic(0L)
+        private val receivedBytes = atomic(0L)
 
         fun connect() {
-            job = scope.launch { run() }
+            job.value = scope.launch { run() }
         }
 
         private suspend fun run() {
@@ -97,14 +128,29 @@ class WebSocketManager(
                     return
                 }
                 val ws = client.webSocketSession(url) {
+                    extraHeaders.forEach { (name, value) -> header(name, value) }
                     if (protocols.isNotEmpty()) header(HttpHeaders.SecWebSocketProtocol, protocols)
                 }
                 session.value = ws
+                dataUsage.record(appUuid, url, requestBytes("GET", url, extraHeaders, 0), 0, requests = 1)
                 val negotiated = ws.call.response.headers[HttpHeaders.SecWebSocketProtocol].orEmpty()
                 eval("$js._onOpen(${Json.encodeToString(negotiated)})")
                 coroutineScope {
-                    val sender = launch { for (frame in outgoing) ws.send(frame) }
+                    val sender = launch {
+                        for (frame in outgoing) {
+                            ws.send(frame)
+                            sentBytes.addAndGet(frame.data.size.toLong())
+                        }
+                    }
+                    // A socket can stay open for hours, so its traffic is reported as it goes.
+                    val reporter = launch {
+                        while (true) {
+                            delay(USAGE_REPORT_INTERVAL)
+                            reportUsage()
+                        }
+                    }
                     for (frame in ws.incoming) {
+                        receivedBytes.addAndGet(frame.data.size.toLong())
                         when (frame) {
                             is Frame.Text -> eval("$js._onMessage(${Json.encodeToString(frame.readText())}, false)")
                             is Frame.Binary -> eval("$js._onMessage(${Json.encodeToString(frame.data.encodeBase64())}, true)")
@@ -112,6 +158,7 @@ class WebSocketManager(
                         }
                     }
                     sender.cancel()
+                    reporter.cancel()
                 }
                 val reason = ws.closeReason.await()
                 val code = reason?.code?.toInt() ?: NO_STATUS_RECEIVED
@@ -123,9 +170,16 @@ class WebSocketManager(
                 logger.w(e) { "$appUuid websocket to $url failed: ${e.message}" }
                 fail()
             } finally {
+                reportUsage()
                 session.value?.cancel()
-                instances.remove(id)
+                synchronized(lock) { instances.remove(id) }
             }
+        }
+
+        private fun reportUsage() {
+            val sent = sentBytes.getAndSet(0)
+            val received = receivedBytes.getAndSet(0)
+            if (sent > 0 || received > 0) dataUsage.record(appUuid, url, sent, received, requests = 0)
         }
 
         private fun fail() {
@@ -141,14 +195,14 @@ class WebSocketManager(
         fun close(code: Int, reason: String) {
             // Not connected yet: give up on the connect, which reports an abnormal close.
             if (session.value == null) {
-                job?.cancel()
+                job.value?.cancel()
                 return
             }
             outgoing.trySend(Frame.Close(CloseReason(code.toShort(), reason)))
         }
 
         fun cancel() {
-            job?.cancel()
+            job.value?.cancel()
         }
     }
 }

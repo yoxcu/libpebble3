@@ -3,6 +3,7 @@ package io.rebble.libpebblecommon.js
 import co.touchlab.kermit.Logger
 import io.rebble.libpebblecommon.connection.CompanionApp
 import io.rebble.libpebblecommon.connection.ConnectedPebble
+import io.rebble.libpebblecommon.connection.endpointmanager.audio.AudioStreamTarget
 import io.rebble.libpebblecommon.database.entity.LockerEntry
 import io.rebble.libpebblecommon.di.ConnectionCoroutineScope
 import io.rebble.libpebblecommon.di.LibPebbleKoinComponent
@@ -11,15 +12,20 @@ import io.rebble.libpebblecommon.plugin.ConfigMessageTarget
 import io.rebble.libpebblecommon.services.appmessage.AppMessageData
 import io.rebble.libpebblecommon.services.appmessage.AppMessageDictionary
 import io.rebble.libpebblecommon.services.appmessage.AppMessageResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emptyFlow
@@ -28,6 +34,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.files.Path
 import kotlinx.serialization.json.Json
@@ -55,18 +62,18 @@ import org.koin.core.parameter.parameterArrayOf
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
-class PKJSApp(
-    val device: CompanionAppDevice,
+public class PKJSApp internal constructor(
+    public val device: CompanionAppDevice,
     private val jsPath: Path,
-    val appInfo: PbwAppInfo,
-    val lockerEntry: LockerEntry,
+    public val appInfo: PbwAppInfo,
+    internal val lockerEntry: LockerEntry,
     private val connectionScope: ConnectionCoroutineScope,
-): LibPebbleKoinComponent, CompanionApp, ConfigMessageTarget {
-    companion object {
+): LibPebbleKoinComponent, CompanionApp, ConfigMessageTarget, AudioStreamTarget {
+    public companion object {
         private val logger = Logger.withTag(PKJSApp::class.simpleName!!)
         private val CONFIGURATION_URL_TIMEOUT = 10.seconds
     }
-    val uuid: Uuid by lazy { Uuid.parse(appInfo.uuid) }
+    override val uuid: Uuid by lazy { Uuid.parse(appInfo.uuid) }
     private var jsRunner: JsRunner? = null
     private var runningScope: CoroutineScope? = null
     // Buffered so JS-side `loadUrl(...).trySend(url)` can't silently drop the URL when the
@@ -74,8 +81,8 @@ class PKJSApp(
     private val urlOpenRequests = Channel<String>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private val _logMessages = Channel<String>(2, BufferOverflow.DROP_OLDEST)
-    val logMessages: ReceiveChannel<String> = _logMessages
-    val sessionIsReady get() = jsRunner?.readyState?.value ?: false
+    internal val logMessages: ReceiveChannel<String> = _logMessages
+    public val sessionIsReady: Boolean get() = jsRunner?.readyState?.value ?: false
 
     private suspend fun replyNACK(id: UByte) {
         withTimeoutOrNull(1000) {
@@ -89,7 +96,7 @@ class PKJSApp(
         }
     }
 
-    fun debugForceGC() {
+    public fun debugForceGC() {
         jsRunner?.debugForceGC() ?: error("JsRunner not initialized")
     }
 
@@ -121,6 +128,30 @@ class PKJSApp(
         }.launchIn(scope)
     }
 
+    override suspend fun streamAudio(
+        sampleRate: Int,
+        pcm: Flow<ByteArray>,
+        onReady: suspend () -> Unit,
+    ): Boolean {
+        val scope = runningScope ?: return false
+        val runner = jsRunner ?: return false
+        // Tie delivery to the app's lifetime as well as the voice session's lifetime.
+        val delivery = scope.async {
+            streamAudioToJs(sampleRate, pcm, runner.readyState, runner::signalAudioStream, onReady)
+        }
+        return try {
+            delivery.await()
+        } catch (e: CancellationException) {
+            // An app stop ends this stream without cancelling the voice request listener.
+            currentCoroutineContext().ensureActive()
+            false
+        } finally {
+            withContext(NonCancellable) {
+                delivery.cancelAndJoin()
+            }
+        }
+    }
+
     private fun launchOutgoingAppMessageHandler(device: ConnectedPebble.AppMessages, scope: CoroutineScope) {
         jsRunner?.outgoingAppMessages?.onEach { request ->
             logger.d { "Sending app message: ${request.data}" }
@@ -142,7 +173,7 @@ class PKJSApp(
         }?.launchIn(scope) ?: error("JsRunner not initialized")
     }
 
-    suspend fun requestConfigurationUrl(): String? {
+    public suspend fun requestConfigurationUrl(): String? {
         if (runningScope == null) {
             logger.e { "Cannot show configuration, PKJSApp is not running" }
             return null
@@ -220,8 +251,11 @@ class PKJSApp(
     }
 
     override suspend fun stop() {
+        withContext(NonCancellable) {
+            runningScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+        }
         jsRunner?.stop()
-        runningScope?.cancel()
+        runningScope = null
         jsRunner = null
     }
 
@@ -231,14 +265,14 @@ class PKJSApp(
     /** The PKJS session is already running whenever its config page can be open. */
     override suspend fun onConfigMessage(json: String): String? = jsRunner?.sendConfigMessage(json)
 
-    fun triggerOnWebviewClosed(data: String) {
+    public fun triggerOnWebviewClosed(data: String) {
         runningScope?.launch {
             jsRunner?.signalWebviewClosed(data)
         }
     }
 }
 
-fun AppMessageDictionary.toJSData(appKeys: Map<String, Int>): String {
+internal fun AppMessageDictionary.toJSData(appKeys: Map<String, Int>): String {
     val data = this.mapKeys {
         val id = it.key
         appKeys.entries.firstOrNull { it.value == id }?.key ?: id

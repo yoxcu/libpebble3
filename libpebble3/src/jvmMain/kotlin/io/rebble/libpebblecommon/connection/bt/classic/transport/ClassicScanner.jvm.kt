@@ -4,6 +4,6 @@ import io.rebble.libpebblecommon.connection.PebbleScanResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
-class JvmClassicScanner : ClassicScanner {
+internal class JvmClassicScanner : ClassicScanner {
     override fun scan(): Flow<PebbleScanResult> = emptyFlow()
 }

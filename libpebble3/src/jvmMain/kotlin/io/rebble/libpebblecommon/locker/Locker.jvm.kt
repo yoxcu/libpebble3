@@ -4,7 +4,7 @@ import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.stoandlConfigDir
 import kotlinx.io.files.Path
 
-actual fun getLockerPBWCacheDirectory(context: AppContext): Path =
+public actual fun getLockerPBWCacheDirectory(context: AppContext): Path =
     Path(stoandlConfigDir().absolutePath, "pbw-cache")
 
-actual fun getLockerPBWCacheLegacyDirectory(context: AppContext): Path? = null
+internal actual fun getLockerPBWCacheLegacyDirectory(context: AppContext): Path? = null

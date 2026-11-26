@@ -1,10 +1,8 @@
 package io.rebble.libpebblecommon.di
 
-import androidx.room.Room
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
-import com.russhwolf.settings.PropertiesSettings
 import com.russhwolf.settings.Settings
 import io.rebble.libpebblecommon.BleConfig
 import io.rebble.libpebblecommon.BleConfigFlow
@@ -14,85 +12,80 @@ import io.rebble.libpebblecommon.NotificationConfig
 import io.rebble.libpebblecommon.NotificationConfigFlow
 import io.rebble.libpebblecommon.WatchConfig
 import io.rebble.libpebblecommon.WatchConfigFlow
-import io.rebble.libpebblecommon.calendar.SystemCalendar
-import io.rebble.libpebblecommon.calls.SystemCallLog
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.connection.ConnectedPebbleDevice
 import io.rebble.libpebblecommon.connection.CreatePlatformIdentifier
 import io.rebble.libpebblecommon.connection.FakeAppMessages
 import io.rebble.libpebblecommon.connection.LibPebble
-import io.rebble.libpebblecommon.connection.PhoneCapabilities
-import io.rebble.libpebblecommon.connection.PlatformFlags
-import io.rebble.libpebblecommon.connection.TokenProvider
-import io.rebble.libpebblecommon.connection.WebServices
 import io.rebble.libpebblecommon.connection.asPebbleBleIdentifier
 import io.rebble.libpebblecommon.connection.asPebbleBtClassicIdentifier
 import io.rebble.libpebblecommon.connection.bt.ble.BlePlatformConfig
 import io.rebble.libpebblecommon.connection.endpointmanager.blobdb.NotificationCatchUp
 import io.rebble.libpebblecommon.connection.endpointmanager.blobdb.TimeProvider
-import io.rebble.libpebblecommon.connection.endpointmanager.timeline.PlatformNotificationActionHandler
 import io.rebble.libpebblecommon.connection.fakeWatch
 import io.rebble.libpebblecommon.database.DATABASE_FILENAME
-import io.rebble.libpebblecommon.database.Database
 import io.rebble.libpebblecommon.database.getRoomDatabase
-import io.rebble.libpebblecommon.imaging.NoNotificationImages
-import io.rebble.libpebblecommon.imaging.NotificationImageProvider
+import io.rebble.libpebblecommon.host.JvmHost
+import io.rebble.libpebblecommon.host.JvmLibPebble
+import io.rebble.libpebblecommon.host.createJvmLibPebble
+import io.rebble.libpebblecommon.host.testJvmHost
 import io.rebble.libpebblecommon.js.CompanionAppDevice
 import io.rebble.libpebblecommon.js.GraalJsRunner
-import io.rebble.libpebblecommon.js.InjectedPKJSHttpInterceptors
 import io.rebble.libpebblecommon.js.JsRunner
 import io.rebble.libpebblecommon.js.testAppInfo
 import io.rebble.libpebblecommon.js.testLockerEntry
 import io.rebble.libpebblecommon.metadata.WatchColor
-import io.rebble.libpebblecommon.music.SystemMusicControl
-import io.rebble.libpebblecommon.notification.NotificationListenerConnection
-import io.rebble.libpebblecommon.packets.PhoneAppVersion
-import io.rebble.libpebblecommon.plugin.PhoneBatteryMonitor
-import io.rebble.libpebblecommon.plugin.PhoneNetworkMonitor
-import io.rebble.libpebblecommon.plugin.PlatformPlugins
+import io.rebble.libpebblecommon.plugin.ActionResult
+import io.rebble.libpebblecommon.plugin.IconPixelSize
+import io.rebble.libpebblecommon.plugin.NativePlugin
+import io.rebble.libpebblecommon.plugin.Plugin
+import io.rebble.libpebblecommon.plugin.PluginErrors
+import io.rebble.libpebblecommon.plugin.PluginRegistry
+import io.rebble.libpebblecommon.plugin.SourceDeclaration
+import io.rebble.libpebblecommon.plugin.SourceUpdate
 import io.rebble.libpebblecommon.stoandlConfigDir
-import io.rebble.libpebblecommon.time.TimeChanged
-import io.rebble.libpebblecommon.util.SystemGeolocation
-import io.rebble.libpebblecommon.voice.TranscriptionProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.io.files.Path
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeTrue
+import org.koin.core.Koin
 import org.koin.core.annotation.KoinInternalApi
 import org.koin.core.parameter.parameterArrayOf
 import org.koin.core.qualifier.named
-import org.koin.dsl.module
 import java.io.File
 import java.lang.reflect.Proxy
 import java.nio.file.Files
-import java.util.Properties
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.uuid.Uuid
 
 /**
- * Resolves the whole JVM Koin graph the way the stoandl daemon builds it: [initKoin] with the JVM
- * platform + PKJS modules, then an override module standing in for the bindings the daemon supplies
- * itself (PebbleIntegration.kt). A binding commonMain needs but nothing provides on JVM is a
- * NoDefinitionFoundException at daemon startup, not a compile error — upstream's own JVM module is
- * a TODO(), so a bump can add one silently. This test is where that shows up instead.
+ * Resolves the whole JVM Koin graph the way the stoandl daemon builds it: [createJvmLibPebble] with a
+ * [testJvmHost], i.e. initKoin with the JVM platform + PKJS modules reading the host, nothing overridden.
+ * jvmTest runs with a throwaway `user.home` (build.gradle.kts), so the production Settings (Java
+ * Preferences) and Database (under stoandlConfigDir) bindings are hermetic as they are. A binding commonMain needs but nothing provides on JVM is a
+ * NoDefinitionFoundException at daemon startup, not a compile error — upstream has no JVM module, so a
+ * bump can add one silently. This test is where that shows up instead: bind it in the jvm platformModule
+ * if it is OS-level, else add a JvmHost parameter (and a testJvmHost line).
  *
- * The graph test swaps the Database binding for an in-memory one, so [existingV38DatabaseMigrates]
- * covers that binding's production chain separately.
+ * [existingV38DatabaseMigrates] covers the Database binding's migration chain on an old file.
  */
 class KoinGraphTest {
     // The daemon's defaults: forward (non-reversed) PPoG, LAN developer connection, a 10-minute
@@ -103,75 +96,30 @@ class KoinGraphTest {
         notificationConfig = NotificationConfig(missedNotificationCatchUpMs = 10.minutes.inWholeMilliseconds),
     )
 
-    // Like the daemon, every pinned config flow shares this one flow.
-    private val pinnedConfig = MutableStateFlow(config)
+    /** libpebble3's one process-wide Koin, which initKoin loads into (the daemon itself never sees it). */
+    private fun graphKoin(): Koin = object : LibPebbleKoinComponent {}.getKoin()
 
     /**
-     * Test doubles for exactly the bindings the daemon overrides unconditionally, so the graph
-     * matches production. The fork deliberately has no JVM no-op for most of these (fail fast), so
-     * without this module the test would fail on them. PlatformConfig is overridden only when
-     * notification.sync_to_watch is on (default off), so the JVM module's binding stays here.
+     * Builds the graph as the daemon does, over Java Preferences holding [persisted]: what an earlier
+     * daemon run left behind (LibPebbleConfigHolder saves its default on first use and loads storage over
+     * it from then on). The host's config must win. Refuses to run against the real home.
      */
-    private val daemonOverrides = module {
-        single<NotificationListenerConnection> { stub<NotificationListenerConnection>() }
-        single { BleConfigFlow(pinnedConfig) }
-        single { WatchConfigFlow(pinnedConfig) }
-        // PebbleBle now reads LibPebbleConfigFlow rather than BleConfigFlow, so the daemon has to
-        // pin this one as well for its transport choice to survive persisted preferences.
-        single { LibPebbleConfigFlow(pinnedConfig) }
-        // The notification catch-up window (NotificationCatchUp) reads this one.
-        single { NotificationConfigFlow(pinnedConfig) }
-        single<PlatformNotificationActionHandler> { stub<PlatformNotificationActionHandler>() }
-        single<TimeChanged> { stub<TimeChanged>() }
-        single { PlatformFlags(PhoneAppVersion.PlatformFlag.makeFlags(PhoneAppVersion.OSType.Android, emptyList())) }
-        single { PhoneCapabilities(CommonPhoneCapabilities) }
-        single<NotificationImageProvider> { NoNotificationImages() }
-        single { PhoneBatteryMonitor(batteryLevel = flowOf(null)) }
-        single { PhoneNetworkMonitor(cellGeneration = flowOf(null), connection = flowOf(null)) }
-        single { PlatformPlugins(emptySet()) }
-        single<SystemCallLog> { stub<SystemCallLog>() }
-        single<SystemMusicControl> { stub<SystemMusicControl>() }
-        single<SystemCalendar> { stub<SystemCalendar>() }
-        single<SystemGeolocation> { stub<SystemGeolocation>() }
-    }
-
-    /**
-     * Test-only: keep the run off the user's real Java preferences and ~/.config/stoandl DB. The
-     * preferences hold what an earlier daemon run persisted (LibPebbleConfigHolder saves its default
-     * on first use and loads storage over it from then on), from before the catch-up window existed:
-     * the pinned flows must win over it.
-     */
-    private val hermeticOverrides = module {
-        single<Settings> {
-            PropertiesSettings(Properties().apply {
-                setProperty(
-                    "libpebble.settings",
-                    Json.encodeToString(config.copy(notificationConfig = NotificationConfig())),
-                )
-            })
-        }
-        single<Database> {
-            Room.inMemoryDatabaseBuilder<Database>()
-                .setDriver(BundledSQLiteDriver())
-                .build()
-        }
+    private fun buildGraph(persisted: LibPebbleConfig, host: JvmHost = testJvmHost(config = config)): JvmLibPebble {
+        val hermeticHome = assertNotNull(System.getProperty("libpebble3.hermeticHome"), "jvmTest must set libpebble3.hermeticHome")
+        assertEquals(File(hermeticHome).absolutePath, File(System.getProperty("user.home")).absolutePath, "user.home is not the hermetic one")
+        assertTrue(System.getenv("XDG_CONFIG_HOME").isNullOrBlank(), "XDG_CONFIG_HOME would put the database in the real config dir")
+        Settings().putString(SETTINGS_KEY, Json.encodeToString(persisted))
+        return createJvmLibPebble(host)
     }
 
     @OptIn(KoinInternalApi::class)
     @Test
     fun jvmGraphResolves() {
-        val koin = initKoin(
-            defaultConfig = config,
-            webServices = stub<WebServices>(),
-            appContext = AppContext(),
-            tokenProvider = stub<TokenProvider>(),
-            proxyTokenProvider = MutableStateFlow(null),
-            transcriptionProvider = stub<TranscriptionProvider>(),
-            injectedPKJSHttpInterceptors = InjectedPKJSHttpInterceptors(emptyList()),
-        )
-        koin.loadModules(listOf(daemonOverrides, hermeticOverrides), allowOverride = true)
+        // Persisted from before the catch-up window existed.
+        buildGraph(persisted = config.copy(notificationConfig = NotificationConfig()))
+        val koin = graphKoin()
 
-        // What the daemon does first.
+        // What the daemon does first (createJvmLibPebble already resolved it).
         koin.get<LibPebble>()
         // Nothing fails to resolve without it (the flag defaults to false); PebbleBle then falls back
         // to upstream's post-discovery order and the watch's first RESET_REQUEST is dropped.
@@ -179,14 +127,14 @@ class KoinGraphTest {
             koin.get<BlePlatformConfig>().registerForwardPpogBeforeConnect,
             "JVM must register forward PPoG before connecting (BlueZ)",
         )
-        // WatchManager creates NotificationCatchUp with LibPebble; it must see the pinned window, not
+        // WatchManager creates NotificationCatchUp with LibPebble; it must see the host's window, not
         // the persisted 0 (upstream: the threshold is always "now").
         val syncStart = koin.get<TimeProvider>().now() + 1.minutes
         assertTrue(
             koin.get<NotificationCatchUp>().insertOnlyAfter(
                 "AA:BB:CC:DD:EE:02".asPebbleBtClassicIdentifier(), syncStart,
             ) < syncStart,
-            "NotificationCatchUp must read the pinned NotificationConfigFlow",
+            "NotificationCatchUp must read the host's NotificationConfigFlow",
         )
 
         // Every root definition. Per-connection ones are resolved through real connection scopes
@@ -255,6 +203,68 @@ class KoinGraphTest {
     }
 
     /**
+     * Java Preferences left by an earlier run (or by a libpebble3 default that later changed) must not
+     * override what the host decides: createJvmLibPebble writes the host config to the holder BEFORE the
+     * graph is built (this replaced the daemon's four pinned *ConfigFlow overrides). The *ConfigFlows are
+     * live views of the holder, so reading them afterwards can't tell the order apart: the host's
+     * TimeChanged factory, which LibPebble3's construction calls, records what the graph saw then.
+     */
+    @Test
+    fun hostConfigWinsOverPersistedPreferences() {
+        val persisted = LibPebbleConfig(
+            bleConfig = BleConfig(legacyReversedPPoG = false, useReversedPpogV2 = true),
+            watchConfig = WatchConfig(lanDevConnection = false),
+            notificationConfig = NotificationConfig(missedNotificationCatchUpMs = 0),
+        )
+        var seenAtConstruction: LibPebbleConfig? = null
+        var storedAtConstruction: String? = null
+        val host = testJvmHost(config = config, timeChanged = {
+            seenAtConstruction = graphKoin().get<LibPebbleConfigFlow>().value
+            storedAtConstruction = Settings().getStringOrNull(SETTINGS_KEY)
+            stub()
+        })
+        buildGraph(persisted, host)
+        val koin = graphKoin()
+
+        assertEquals(config, assertNotNull(seenAtConstruction, "LibPebble was built without TimeChanged"),
+            "LibPebble was built before the host config was written")
+        assertEquals(config, Json.decodeFromString<LibPebbleConfig>(assertNotNull(storedAtConstruction)),
+            "the persisted config was still in place while LibPebble was built")
+        assertFalse(koin.get<BleConfigFlow>().value.useReversedPpogV2, "BleConfigFlow: persisted reversed PPoG won")
+        assertTrue(koin.get<WatchConfigFlow>().value.lanDevConnection, "WatchConfigFlow: persisted lanDevConnection won")
+        // PebbleBle picks the transport from this one.
+        assertEquals(config, koin.get<LibPebbleConfigFlow>().value, "LibPebbleConfigFlow: persisted config won")
+        assertEquals(
+            config.notificationConfig.missedNotificationCatchUpMs,
+            koin.get<NotificationConfigFlow>().value.missedNotificationCatchUpMs,
+            "NotificationConfigFlow: persisted catch-up window won",
+        )
+        // And the host's value is what is persisted from now on.
+        assertEquals(config, koin.get<Json>().decodeFromString<LibPebbleConfig>(
+            koin.get<Settings>().getString(SETTINGS_KEY, ""),
+        ))
+    }
+
+    /**
+     * [JvmLibPebble.plugins] hands the host the registry's own instances (it tells a JsPlugin from a
+     * built-in and refreshes JS plugins on resume by them), and nothing while plugins are switched off.
+     */
+    @Test
+    fun pluginsDoorServesTheRegistrysInstancesWhilePluginsAreOn() {
+        val jvm = buildGraph(persisted = config)
+        val plugin = BarePlugin(Uuid.random())
+        graphKoin().get<PluginRegistry>().registerPlugin(plugin)
+
+        assertSame(plugin, jvm.plugins().single { it.pluginUuid == plugin.pluginUuid })
+        assertTrue(jvm.plugins().any { it is NativePlugin }, "no built-in served")
+
+        jvm.libPebble.updateConfig(config.copy(watchConfig = config.watchConfig.copy(enablePlugins = false)))
+        assertEquals(emptyList(), jvm.plugins())
+        jvm.libPebble.updateConfig(config)
+        assertSame(plugin, jvm.plugins().single { it.pluginUuid == plugin.pluginUuid })
+    }
+
+    /**
      * An existing stoandl libpebble3.db, opened through the same [getRoomDatabase] chain as the
      * production Database binding, must migrate up rather than throw or be wiped (a wipe loses known
      * watches, per-app mutes and the locker). The fork never changed an entity, so a stoandl
@@ -300,7 +310,7 @@ class KoinGraphTest {
                 )
             }
 
-            val database = getRoomDatabase(AppContext())
+            val database = getRoomDatabase(AppContext(testJvmHost()))
             try {
                 // The first query opens the file: every migration runs and Room validates the result.
                 val watches = runBlocking { database.knownWatchDao().knownWatches() }
@@ -323,6 +333,27 @@ class KoinGraphTest {
             home.deleteRecursively()
         }
     }
+}
+
+private const val SETTINGS_KEY = "libpebble.settings"
+
+/** A plugin that serves nothing: only its identity matters here. */
+private class BarePlugin(override val pluginUuid: Uuid) : Plugin {
+    override val name: String = "Bare"
+    override val description: String = ""
+    override val sources: List<SourceDeclaration> = emptyList()
+
+    override fun observe(
+        category: String,
+        item: String,
+        properties: List<String>?,
+        iconPixelSize: IconPixelSize?,
+        limit: Int?,
+        prompt: Boolean,
+    ): Flow<SourceUpdate> = emptyFlow()
+
+    override suspend fun invoke(action: String, args: JsonObject, prompt: Boolean): ActionResult =
+        ActionResult.error(PluginErrors.PLUGIN_UNAVAILABLE, "none")
 }
 
 /** Recreates a Room schema export as the database file an app at that version leaves behind. */

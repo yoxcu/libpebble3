@@ -17,12 +17,12 @@ import io.rebble.libpebblecommon.notification.NotificationImage
 import io.rebble.libpebblecommon.notification.processor.NotificationProperties
 import io.rebble.libpebblecommon.packets.blobdb.TimelineAttribute
 import io.rebble.libpebblecommon.packets.blobdb.TimelineIcon
-import io.rebble.libpebblecommon.packets.blobdb.TimelineItem
+import io.rebble.libpebblecommon.packets.blobdb.TimelineItemLayout
 import io.rebble.libpebblecommon.util.toPebbleColor
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
-data class LibPebbleNotification(
+internal data class LibPebbleNotification(
     val packageName: String,
     val uuid: Uuid,
     val groupKey: String?,
@@ -47,6 +47,7 @@ data class LibPebbleNotification(
      * deduplication.
      */
     val messageKey: String? = null,
+    val silent: Boolean = false,
 ) {
     fun displayDataEquals(other: LibPebbleNotification): Boolean {
         return packageName == other.packageName &&
@@ -115,7 +116,10 @@ data class LibPebbleNotification(
     ) {
         itemID = uuid
 
-        layout = TimelineItem.Layout.GenericNotification
+        layout = TimelineItemLayout.GenericNotification
+        if (silent) {
+            flags { silent() }
+        }
         attributes {
             title?.let {
                 title { it }
@@ -146,7 +150,7 @@ data class LibPebbleNotification(
                             val combined =
                                 userCannedResponses +
                                         action.remoteInput?.suggestedResponses.orEmpty()
-                            cannedResponse { trimCannedResponses(combined) }
+                            cannedResponse { combined }
                         }
                     }
                 }
@@ -155,23 +159,7 @@ data class LibPebbleNotification(
     }
 }
 
-private const val MAX_CANNED_RESPONSE_BYTES = 512
-
-/**
- * Trim the list to fit within the firmware's 512-byte serialized limit
- * (strings joined by NUL, encoded as UTF-8). Drops items from the end first.
- */
-private fun trimCannedResponses(responses: List<String>): List<String> {
-    var result = responses
-    while (result.isNotEmpty()) {
-        val serializedSize = result.joinToString("\u0000").encodeToByteArray().size
-        if (serializedSize <= MAX_CANNED_RESPONSE_BYTES) break
-        result = result.dropLast(1)
-    }
-    return result
-}
-
-fun LibPebbleNotification.toEntity(
+internal fun LibPebbleNotification.toEntity(
     decision: NotificationDecision,
     channelId: String?,
 ): NotificationEntity = NotificationEntity(
@@ -186,7 +174,7 @@ fun LibPebbleNotification.toEntity(
     people = people.map { it.lookupKey },
 )
 
-fun NotificationResult.notification(): LibPebbleNotification? = when (this) {
+internal fun NotificationResult.notification(): LibPebbleNotification? = when (this) {
     is NotificationResult.Extracted -> notification
     NotificationResult.NotProcessed -> null
 }

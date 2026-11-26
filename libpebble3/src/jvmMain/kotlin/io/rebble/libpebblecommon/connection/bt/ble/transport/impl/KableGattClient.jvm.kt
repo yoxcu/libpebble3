@@ -11,7 +11,7 @@ import io.rebble.libpebblecommon.di.ConnectionCoroutineScope
 // JVM/Linux drives BLE entirely over BlueZ D-Bus and never touches kable/btleplug — its native lib
 // (libbtleplug_ffi.so) is glibc-only and fails to load on musl (e.g. postmarketOS). So no kable
 // peripheral is ever created on this target.
-actual fun peripheralFromIdentifier(
+internal actual fun peripheralFromIdentifier(
     identifier: PebbleBleIdentifier,
     name: String,
     autoConnect: Boolean,
@@ -19,14 +19,14 @@ actual fun peripheralFromIdentifier(
 
 // Never null here: a null identifier aborts the connection and makes WatchManager forget a known
 // watch. No kable peripheral; BlueZ ignores autoConnect (it manages reconnection itself).
-actual fun createBlePlatformIdentifier(
+internal actual fun createBlePlatformIdentifier(
     identifier: PebbleBleIdentifier,
     name: String,
     autoConnect: Boolean,
 ): PlatformIdentifier.BlePlatformIdentifier? =
     PlatformIdentifier.BlePlatformIdentifier(peripheral = null, autoConnect = autoConnect)
 
-actual fun platformGattConnector(
+internal actual fun platformGattConnector(
     identifier: PebbleBleIdentifier,
     blePlatformIdentifier: PlatformIdentifier.BlePlatformIdentifier,
     scope: ConnectionCoroutineScope,
@@ -37,9 +37,9 @@ actual fun platformGattConnector(
 // BluezConnectedGattClient.requestMtu()/getMtu(). Kept from the old kable/btleplug backend, where
 // echoing back the requested value caused a "Can't reduce MTU" crash when getMtu() subsequently
 // returned the real (smaller) value, so report the actual negotiated ATT MTU instead.
-actual suspend fun Peripheral.requestMtuNative(mtu: Int): Int =
+internal actual suspend fun Peripheral.requestMtuNative(mtu: Int): Int =
     maximumWriteValueLengthForType(WriteType.WithoutResponse) + 3
 
 // Unreachable on JVM (no kable peripheral): the BlueZ path uses BluezConnectedGattClient's own
 // ConnectedGattClient.refreshServicesNative() override.
-actual suspend fun Peripheral.refreshServicesNative(): Boolean = false
+internal actual suspend fun Peripheral.refreshServicesNative(): Boolean = false

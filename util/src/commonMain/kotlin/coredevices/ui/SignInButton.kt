@@ -25,6 +25,7 @@ import co.touchlab.kermit.Logger
 import com.russhwolf.settings.Settings
 import com.russhwolf.settings.set
 import coredevices.analytics.AnalyticsBackend
+import coredevices.analytics.PROP_FIREBASE_UID
 import coredevices.analytics.setUser
 import coredevices.firestore.KEY_LAST_SIGN_IN_PROVIDERS
 import coredevices.util.CommonBuildKonfig
@@ -41,6 +42,20 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import org.koin.compose.currentKoinScope
 import org.koin.compose.koinInject
+import coreapp.util.generated.resources.Res
+import coreapp.util.generated.resources.cancel
+import coreapp.util.generated.resources.misc_sign_in_anyway
+import coreapp.util.generated.resources.misc_sign_in_apple
+import coreapp.util.generated.resources.misc_sign_in_existing_body
+import coreapp.util.generated.resources.misc_sign_in_existing_title
+import coreapp.util.generated.resources.misc_sign_in_github
+import coreapp.util.generated.resources.misc_sign_in_google
+import coreapp.util.generated.resources.misc_sign_in_network_error
+import coreapp.util.generated.resources.misc_sign_in_unavailable
+import coreapp.util.generated.resources.misc_sign_in_unknown_error
+import coreapp.util.generated.resources.sign_in
+import org.jetbrains.compose.resources.getString
+import org.jetbrains.compose.resources.stringResource
 
 internal expect suspend fun signInWithCredential(credential: AuthCredential)
 
@@ -48,16 +63,18 @@ internal expect suspend fun signInWithCredential(credential: AuthCredential)
 // existing Firebase account, so linking is not possible. Completing sign-in would switch
 // to the existing account's UID and orphan the anonymous account's per-UID Firestore data
 // (locker entries, user doc fields). The caller must confirm with the user before
-// proceeding via [forceSignInWithCredential].
-internal class AccountSwitchRequiredException(val credential: AuthCredential) : Exception(
+// proceeding via [forceSignInWithCredential]. [credential] is null when the original was
+// consumed by the failed link and a fresh one must be requested from the provider.
+internal class AccountSwitchRequiredException(val credential: AuthCredential?) : Exception(
     "Sign-in target account already exists; switching would abandon anonymous-account data"
 )
 
-internal suspend fun forceSignInWithCredential(credential: AuthCredential) {
+internal suspend fun forceSignInWithCredential(credential: AuthCredential): String? {
     val beforeUid = Firebase.auth.currentUser?.uid?.take(8)
     val wasAnonymous = Firebase.auth.currentUser?.isAnonymous
-    Firebase.auth.signInWithCredential(credential)
-    Logger.i { "forceSignInWithCredential: provider=${credential.providerId} beforeUid=$beforeUid wasAnonymous=$wasAnonymous finalUid=${Firebase.auth.currentUser?.uid?.take(8)}" }
+    val uid = Firebase.auth.signInWithCredential(credential).user?.uid
+    Logger.i { "forceSignInWithCredential: provider=${credential.providerId} beforeUid=$beforeUid wasAnonymous=$wasAnonymous finalUid=${uid?.take(8)}" }
+    return uid
 }
 
 @Composable
@@ -73,7 +90,16 @@ private fun SignInButton(
     val analyticsBackend: AnalyticsBackend = koinInject()
     val settings: Settings = koinInject()
     val context = rememberUiContext()
-    var pendingSwitchCredential by remember { mutableStateOf<AuthCredential?>(null) }
+    var pendingSwitch by remember { mutableStateOf<AccountSwitchRequiredException?>(null) }
+    suspend fun forceSwitch(e: AccountSwitchRequiredException) {
+        val credential = e.credential ?: credentialProvider(context!!) ?: return
+        val anonymousUid = Firebase.auth.currentUser?.takeIf { it.isAnonymous }?.uid
+        val uid = forceSignInWithCredential(credential)
+        if (anonymousUid != null && uid != null && uid != anonymousUid) {
+            analyticsBackend.logEvent("firebase_uid_linked", mapOf("anonymous_firebase_uid" to anonymousUid, PROP_FIREBASE_UID to uid))
+        }
+        completeSignIn(analyticsBackend, settings, credential, onSuccess)
+    }
     PebbleElevatedButton(
         onClick = {
             // Must use GlobalScope here: on iOS, presenting the native Apple/Google sign-in sheet
@@ -84,7 +110,8 @@ private fun SignInButton(
                 val credential = try {
                     credentialProvider(context!!) ?: return@launch
                 } catch (e: Exception) {
-                    onError(e.message ?: "Unknown error")
+                    Logger.e(e) { "Error getting sign-in credential: ${e.message}" }
+                    onError(e.message ?: getString(Res.string.misc_sign_in_unknown_error))
                     return@launch
                 }
                 try {
@@ -93,18 +120,17 @@ private fun SignInButton(
                 } catch (e: AccountSwitchRequiredException) {
                     if (skipAccountSwitchConfirmation) {
                         try {
-                            forceSignInWithCredential(e.credential)
-                            completeSignIn(analyticsBackend, settings, e.credential, onSuccess)
+                            forceSwitch(e)
                         } catch (e2: Exception) {
                             Logger.e(e2) { "Error during forced account switch: ${e2.message}" }
-                            onError("Network error during sign in")
+                            onError(getString(Res.string.misc_sign_in_network_error))
                         }
                     } else {
-                        pendingSwitchCredential = e.credential
+                        pendingSwitch = e
                     }
                 } catch (e: Exception) {
                     Logger.e(e) { "Error signing in with credential: ${e.message}" }
-                    onError("Network error during sign in")
+                    onError(getString(Res.string.misc_sign_in_network_error))
                     return@launch
                 }
             }
@@ -114,21 +140,20 @@ private fun SignInButton(
         modifier = modifier,
     )
 
-    pendingSwitchCredential?.let { credential ->
+    pendingSwitch?.let { e ->
         AccountSwitchConfirmationDialog(
             onConfirm = {
-                pendingSwitchCredential = null
+                pendingSwitch = null
                 GlobalScope.launch(Dispatchers.Main) {
                     try {
-                        forceSignInWithCredential(credential)
-                        completeSignIn(analyticsBackend, settings, credential, onSuccess)
+                        forceSwitch(e)
                     } catch (e: Exception) {
                         Logger.e(e) { "Error completing forced account switch: ${e.message}" }
-                        onError("Network error during sign in")
+                        onError(getString(Res.string.misc_sign_in_network_error))
                     }
                 }
             },
-            onDismiss = { pendingSwitchCredential = null },
+            onDismiss = { pendingSwitch = null },
         )
     }
 }
@@ -160,18 +185,15 @@ private fun AccountSwitchConfirmationDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Sign in to existing account?") },
+        title = { Text(stringResource(Res.string.misc_sign_in_existing_title)) },
         text = {
-            Text(
-                "This account already exists. Signing in will switch to it, and any " +
-                    "apps or settings saved as a guest on this device won't carry over."
-            )
+            Text(stringResource(Res.string.misc_sign_in_existing_body))
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text("Sign in anyway") }
+            TextButton(onClick = onConfirm) { Text(stringResource(Res.string.misc_sign_in_anyway)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(stringResource(Res.string.cancel)) }
         },
     )
 }
@@ -194,7 +216,7 @@ fun SignInDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    "Sign in",
+                    stringResource(Res.string.sign_in),
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.padding(8.dp)
                 )
@@ -215,7 +237,7 @@ fun SignInDialog(
 @Composable
 private fun SignInUnavailable(provider: String) {
     Text(
-        text = "$provider login disabled within this build",
+        text = stringResource(Res.string.misc_sign_in_unavailable, provider),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
@@ -245,7 +267,7 @@ fun SignInButtons(
                 SignInButton(
                     onError = { error = it },
                     onSuccess = onDismiss,
-                    text = "Sign in with Google",
+                    text = stringResource(Res.string.misc_sign_in_google),
                     credentialProvider = { context ->
                         val googleAuthUtil = koin.get<GoogleAuthUtil>()
                         googleAuthUtil.signInGoogle(context)
@@ -261,7 +283,7 @@ fun SignInButtons(
                 SignInButton(
                     onError = { error = it },
                     onSuccess = onDismiss,
-                    text = "Sign in with Apple",
+                    text = stringResource(Res.string.misc_sign_in_apple),
                     credentialProvider = { context ->
                         val appleAuthUtil = koin.get<AppleAuthUtil>()
                         appleAuthUtil.signInApple(context)
@@ -277,7 +299,7 @@ fun SignInButtons(
                 SignInButton(
                     onError = { error = it },
                     onSuccess = onDismiss,
-                    text = "Sign in with GitHub",
+                    text = stringResource(Res.string.misc_sign_in_github),
                     credentialProvider = { context ->
                         val githubAuthUtil = koin.get<GitHubAuthUtil>()
                         githubAuthUtil.signInGithub(context)

@@ -70,4 +70,19 @@ class QuickLaunchActionSupportTest {
         // A disabled button runs nothing, whatever UUID it remembers.
         assertNotNull(item(QuicklaunchWatchPref.QlUp, false, SystemAppIDs.TOUCH_TOGGLE_UUID).value(flint))
     }
+
+    /** The same rule for a launch (upstream's Watch State plugin launches any system shortcut). */
+    @Test
+    fun toggleTouchIsOnlyLaunchedOnATouchWatchOn439() {
+        fun launchable(uuid: Uuid, type: WatchType, tag: String) =
+            QuickLaunchActionSupport.isLaunchableOn(uuid, type, params(type, tag).firmwareVersion)
+        val touch = SystemAppIDs.TOUCH_TOGGLE_UUID
+        assertEquals(true, launchable(touch, WatchType.EMERY, "v4.39.0"))
+        assertEquals(true, launchable(touch, WatchType.GABBRO, "v4.41.2"))
+        assertEquals(false, launchable(touch, WatchType.EMERY, "v4.38.2"))
+        assertEquals(false, launchable(touch, WatchType.FLINT, "v4.41.2"))
+        assertEquals(false, launchable(touch, WatchType.BASALT, "v4.4.2"))
+        assertEquals(true, launchable(SystemAppIDs.BACKLIGHT_UUID, WatchType.BASALT, "v4.4.2"))
+        assertEquals(true, launchable(Uuid.random(), WatchType.FLINT, "v4.41.2"))
+    }
 }

@@ -7,7 +7,9 @@ import io.rebble.libpebblecommon.services.FirmwareVersion
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 private fun fw(major: Int, minor: Int, patch: Int) = FirmwareVersion(
@@ -49,6 +51,17 @@ class HrmPreferencesValueTest {
         assertEquals(HRMonitoringInterval.FiveMin, HRMonitoringInterval.fromInt(4))
         assertNull(HRMonitoringInterval.fromInt(5))
         assertNull(HRMonitoringInterval.fromInt(-1))
+        // Upstream maps an unnamed code to TenMin (HrmPreferencesTest, excluded): that would write 10
+        // minutes back to the watch.
+        assertNull(HRMonitoringInterval.fromInt(42))
+    }
+
+    /** Upstream's HrmPreferencesTest.fiveMinSupportedFromV4_39, which is excluded for its fromInt case. */
+    @Test
+    fun `five minutes needs 4_39`() {
+        assertTrue(HRMonitoringInterval.FiveMin.isSupportedBy(fw(4, 39, 0)))
+        assertFalse(HRMonitoringInterval.FiveMin.isSupportedBy(fw(4, 38, 2)))
+        assertTrue(HRMonitoringInterval.TenMin.isSupportedBy(fw(4, 38, 2)))
     }
 
     @Test

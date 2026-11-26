@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyGridState
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.uuid.Uuid
+import org.jetbrains.compose.resources.getString
 
 private val logger = Logger.withTag("MyCollectionScreen")
 
@@ -65,7 +67,7 @@ fun MyCollectionScreen(
     val searchState = rememberSearchState()
     LaunchedEffect(Unit) {
         topBarParams.searchAvailable(searchState)
-        topBarParams.title(appType.myCollectionName())
+        topBarParams.title(getString(appType.myCollectionName()))
         topBarParams.actions {}
     }
     val lockerEntries = loadLockerEntries(
@@ -76,6 +78,7 @@ fun MyCollectionScreen(
         showScaled = sharedViewModel.showScaled.value,
         limit = 700,
     )
+    val nativePlugins = rememberNativePlugins()
     if (lockerEntries == null) {
         return
     }
@@ -206,6 +209,11 @@ fun MyCollectionScreen(
                                     highlightInLocker = false,
                                 )
                             }
+                        }
+                    }
+                    if (appType == AppType.Plugin) {
+                        items(nativePlugins, key = { it.pluginUuid }) { plugin ->
+                            NativePluginListItem(plugin, navBarNav)
                         }
                     }
                 }

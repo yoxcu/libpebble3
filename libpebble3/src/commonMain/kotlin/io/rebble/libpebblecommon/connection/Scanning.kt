@@ -24,14 +24,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.seconds
 
-data class BleScanResult(
+internal data class BleScanResult(
     val identifier: PebbleBleIdentifier,
     val name: String,
     val rssi: Int,
     val manufacturerData: ManufacturerData,
 )
 
-data class PebbleScanResult(
+internal data class PebbleScanResult(
     val identifier: PebbleIdentifier,
     val name: String,
     val rssi: Int,
@@ -50,7 +50,7 @@ internal fun isDualModeClassicBridgeName(name: String): Boolean =
 internal fun scanFailedMessage(base: String, e: Throwable): String =
     e.message?.takeIf { it.isNotBlank() }?.let { "$base: $it" } ?: base
 
-class RealScanning(
+internal class RealScanning(
     private val watchConnector: WatchConnector,
     private val bleScanner: BleScanner,
     private val classicScanner: ClassicScanner,
@@ -73,7 +73,7 @@ class RealScanning(
         bleScanJob?.cancel()
         // Adapter is on but the BLE scan stack isn't ready — on Android <12 this means
         // location services are off, which is required for BLE scanning by the OS.
-        if (bluetoothStateProvider.state.value.enabled() && !bluetoothStateProvider.scanningAvailable.value) {
+        if (bluetoothStateProvider.state.value.enabled() && !bluetoothStateProvider.scanningAvailable()) {
             Logger.w("Ble scan blocked: adapter enabled but scanning unavailable (likely location services)")
             errorTracker.reportError(UserFacingError.FailedToScan("Enable location services to scan for new watches"))
             return
@@ -188,9 +188,9 @@ class RealScanning(
     }
 
     companion object {
-        val PEBBLE_VENDOR_ID = byteArrayOf(0x54, 0x01).getShortAt(0).toInt()
-        val CORE_VENDOR_ID = byteArrayOf(0xEA.toByte(), 0x0E).getShortAt(0).toInt()
-        val VENDOR_IDS = listOf(PEBBLE_VENDOR_ID, CORE_VENDOR_ID)
+        val PEBBLE_VENDOR_ID: Int = byteArrayOf(0x54, 0x01).getShortAt(0).toInt()
+        val CORE_VENDOR_ID: Int = byteArrayOf(0xEA.toByte(), 0x0E).getShortAt(0).toInt()
+        val VENDOR_IDS: List<Int> = listOf(PEBBLE_VENDOR_ID, CORE_VENDOR_ID)
         private val BLE_SCANNING_TIMEOUT = 30.seconds
         private val CLASSIC_SCANNING_TIMEOUT = 30.seconds
     }

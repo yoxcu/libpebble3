@@ -1,24 +1,28 @@
 package io.rebble.libpebblecommon.js
 
-import androidx.compose.ui.text.intl.Locale
-import androidx.compose.ui.text.toLowerCase
 import co.touchlab.kermit.Logger
 import com.eygraber.uri.Uri
 import io.rebble.libpebblecommon.WatchConfigFlow
+import io.rebble.libpebblecommon.database.dao.TimelineNotificationRealDao
 import io.rebble.libpebblecommon.database.dao.TimelinePinRealDao
 import io.rebble.libpebblecommon.database.dao.TimelineReminderRealDao
+import io.rebble.libpebblecommon.database.entity.ActionsListBuilder
 import io.rebble.libpebblecommon.database.entity.AttributesListBuilder
+import io.rebble.libpebblecommon.database.entity.PluginActionRef
+import io.rebble.libpebblecommon.database.entity.TimelineNotification
 import io.rebble.libpebblecommon.database.entity.TimelinePin
 import io.rebble.libpebblecommon.database.entity.TimelineReminder
+import io.rebble.libpebblecommon.database.entity.buildTimelineNotification
 import io.rebble.libpebblecommon.database.entity.buildTimelinePin
 import io.rebble.libpebblecommon.database.entity.buildTimelineReminder
 import io.rebble.libpebblecommon.js.InterceptResponse.Companion.ERROR
 import io.rebble.libpebblecommon.js.InterceptResponse.Companion.FORBIDDEN
 import io.rebble.libpebblecommon.js.InterceptResponse.Companion.OK
+import io.rebble.libpebblecommon.packets.blobdb.TimelineActionType
 import io.rebble.libpebblecommon.packets.blobdb.TimelineAttribute
 import io.rebble.libpebblecommon.packets.blobdb.TimelineIcon
-import io.rebble.libpebblecommon.packets.blobdb.TimelineItem
-import io.rebble.libpebblecommon.packets.blobdb.TimelineItem.Layout.Companion.fromCode
+import io.rebble.libpebblecommon.packets.blobdb.TimelineItemLayout
+import io.rebble.libpebblecommon.packets.blobdb.TimelineItemLayout.Companion.fromCode
 import io.rebble.libpebblecommon.permissions.AppPermissions
 import io.rebble.libpebblecommon.permissions.PermissionDecision
 import io.rebble.libpebblecommon.plugin.PluginPermissions
@@ -32,19 +36,24 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.JsonObject
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
 private val logger = Logger.withTag("RemoteTimelineEmulator")
 
-class RemoteTimelineEmulator(
+public class RemoteTimelineEmulator internal constructor(
     private val watchConfigFlow: WatchConfigFlow,
     private val json: Json,
     private val timelinePinRealDao: TimelinePinRealDao,
     private val timelineReminderRealDao: TimelineReminderRealDao,
+    private val timelineNotificationRealDao: TimelineNotificationRealDao,
     private val permissions: AppPermissions,
 ) : HttpInterceptor {
+    override val servedLocally: Boolean = true
+
     override fun shouldIntercept(url: String): Boolean {
         if (!watchConfigFlow.value.emulateRemoteTimeline) {
             return false
@@ -55,7 +64,7 @@ class RemoteTimelineEmulator(
         }
 //        logger.v { "shouldIntercept: uri=$uri path=${uri.path}" }
         return TIMELINE_API_AUTHORITIES.any { it.equals(uri.authority, ignoreCase = true) }
-                && uri.path?.toLowerCase(Locale.current)?.startsWith("/v1/user/pins") == true
+                && uri.path?.lowercase()?.startsWith("/v1/user/pins") == true
     }
 
     override suspend fun onIntercepted(url: String, method: String, body: String?, appUuid: Uuid): InterceptResponse {
@@ -84,7 +93,7 @@ class RemoteTimelineEmulator(
         return OK
     }
 
-    suspend fun insertPin(pinJson: String, appUuid: Uuid) {
+    internal suspend fun insertPin(pinJson: String, appUuid: Uuid) {
 //        logger.v { "insertPin: pinJson=$pinJson" }
         val pin = try {
             json.decodeFromString(TimelinePinJson.serializer(), pinJson)
@@ -100,7 +109,7 @@ class RemoteTimelineEmulator(
     }
 
     /** Callers check the app may add pins (`mayAddPins`). */
-    suspend fun insertPin(appUuid: Uuid, pin: TimelinePinJson) {
+    internal suspend fun insertPin(appUuid: Uuid, pin: TimelinePinJson) {
         val existingPin = timelinePinRealDao.getPinsForWatchapp(appUuid).find { it.backingId == pin.id }
         val pinUuid = existingPin?.itemId ?: Uuid.random()
         val timelinePin = asPin(jsonPin = pin, appUuid = appUuid, pinUuid = pinUuid)
@@ -109,9 +118,12 @@ class RemoteTimelineEmulator(
             logger.w { "insert pin == null" }
             return
         }
-        // TODO create/update notifications
         logger.v { "inserting pin ${timelinePin.itemId} (${pin.id})" }
         timelinePinRealDao.insertOrReplace(timelinePin)
+        pin.notificationFor(existingPin, timelinePin)
+            ?.takeIf { mayShowNotifications(appUuid) }
+            ?.let { asNotification(it, appUuid) }
+            ?.let { timelineNotificationRealDao.insertOrReplace(it) }
         timelineReminderRealDao.markForDeletionByParentId(timelinePin.itemId)
         pin.reminders?.forEach { reminder ->
             val timelineReminder = asReminder(jsonReminder = reminder, pinUuid = pinUuid)
@@ -119,10 +131,40 @@ class RemoteTimelineEmulator(
         }
     }
 
-    suspend fun mayAddPins(appUuid: Uuid): Boolean =
+    internal suspend fun showNotification(appUuid: Uuid, notificationJson: String) {
+        val notification = try {
+            json.decodeFromString(TimelineNotificationJson.serializer(), notificationJson)
+        } catch (e: SerializationException) {
+            logger.w(e) { "Failed to parse notification JSON" }
+            return
+        } catch (e: IllegalArgumentException) {
+            logger.w(e) { "Failed to parse notification JSON" }
+            return
+        }
+        if (!mayShowNotifications(appUuid)) return
+        asNotification(notification, appUuid)?.let { timelineNotificationRealDao.insertOrReplace(it) }
+    }
+
+    internal suspend fun showSimpleNotification(appUuid: Uuid, title: String, body: String) {
+        if (!mayShowNotifications(appUuid)) return
+        timelineNotificationRealDao.insertOrReplace(
+            buildTimelineNotification(parentId = appUuid, timestamp = Clock.System.now()) {
+                layout = TimelineItemLayout.GenericNotification
+                attributes {
+                    title { title }
+                    body { body }
+                }
+            }
+        )
+    }
+
+    private suspend fun mayShowNotifications(appUuid: Uuid): Boolean =
+        permissions.request(appUuid, PluginPermissions.SHOW_NOTIFICATIONS) == PermissionDecision.Granted
+
+    internal suspend fun mayAddPins(appUuid: Uuid): Boolean =
         permissions.request(appUuid, PluginPermissions.TIMELINE) == PermissionDecision.Granted
 
-    suspend fun deletePin(appUuid: Uuid, pinIdentifier: String): Boolean {
+    internal suspend fun deletePin(appUuid: Uuid, pinIdentifier: String): Boolean {
         logger.v { "deletePin: pinIdentifier=$pinIdentifier" }
         val existingPin = timelinePinRealDao.getPinsForWatchapp(appUuid).find { it.backingId == pinIdentifier }
         if (existingPin == null) {
@@ -133,7 +175,7 @@ class RemoteTimelineEmulator(
         return true
     }
 
-    companion object {
+    public companion object {
         private val TIMELINE_API_AUTHORITIES = setOf(
             "timeline-api.rebble.io",
             "timeline-api.getpebble.com",
@@ -156,10 +198,10 @@ internal fun asReminder(jsonReminder: TimelineReminderJson, pinUuid: Uuid): Time
             applyAttributesFrom(jsonReminder.layout)
         }
         actions {
-            action(TimelineItem.Action.Type.Dismiss) {
+            action(TimelineActionType.Dismiss) {
                 attributes { title { "Dismiss" } }
             }
-            action(TimelineItem.Action.Type.OpenPin) {
+            action(TimelineActionType.OpenPin) {
                 attributes { title { "More" } }
             }
         }
@@ -186,26 +228,65 @@ internal fun asPin(jsonPin: TimelinePinJson, appUuid: Uuid, pinUuid: Uuid): Time
             applyAttributesFrom(jsonPin.layout)
         }
         actions {
-            jsonPin.actions?.forEach { a ->
-                val actionType = a.type.asActionType()
-                when (actionType) {
-                    null -> logger.w { "Unknown action type: ${a.type}" }
-                    // Handled entirely on the watch: launches the pin's parent app with
-                    // the launch code in launch_get_args().
-                    TimelineItem.Action.Type.OpenWatchapp -> action(actionType) {
-                        attributes {
-                            title { a.title }
-                            a.launchCode?.let { code -> launchCode { code } }
-                        }
-                    }
-                    // Anything invoked on the phone without a handler shows "Failed" on
-                    // the watch (TimelineActionManager), so don't offer it.
-                    else -> logger.w { "Dropping unsupported action type: ${a.type}" }
-                }
-            }
-            action(TimelineItem.Action.Type.Remove) {
+            applyActionsFrom(jsonPin.actions)
+            action(TimelineActionType.Remove) {
                 attributes { title { "Remove" } }
             }
+        }
+    }
+}
+
+/** Apps re-PUT unchanged pins when they poll, so only a real change is an update. */
+internal fun TimelinePinJson.notificationFor(existing: TimelinePin?, updated: TimelinePin): TimelineNotificationJson? =
+    if (existing == null) createNotification else updateNotification?.takeIf { existing.content != updated.content }
+
+internal fun asNotification(jsonNotification: TimelineNotificationJson, appUuid: Uuid): TimelineNotification? {
+    val timelineLayout = fromCode(jsonNotification.layout.type)
+        ?.takeIf { it == TimelineItemLayout.GenericNotification || it == TimelineItemLayout.CommNotification }
+    if (timelineLayout == null) {
+        logger.w { "Not a notification layout: ${jsonNotification.layout.type}" }
+        return null
+    }
+    return buildTimelineNotification(
+        parentId = appUuid,
+        timestamp = jsonNotification.time ?: Clock.System.now(),
+    ) {
+        layout = timelineLayout
+        attributes {
+            applyAttributesFrom(jsonNotification.layout)
+        }
+        actions {
+            applyActionsFrom(jsonNotification.actions)
+        }
+    }
+}
+
+private fun ActionsListBuilder.applyActionsFrom(jsonActions: List<TimelineActionJson>?) {
+    jsonActions?.forEach { a ->
+        when (a.type) {
+            // Handled entirely on the watch: launches the item's parent app with
+            // the launch code in launch_get_args().
+            "openWatchApp" -> action(TimelineActionType.OpenWatchapp) {
+                attributes {
+                    title { a.title }
+                    a.launchCode?.let { code -> launchCode { code } }
+                }
+            }
+            "pluginAction" -> if (a.action == null) {
+                logger.w { "pluginAction without an action: ${a.title}" }
+            } else {
+                val type = if (a.inputArg == null) TimelineActionType.Generic else TimelineActionType.Response
+                action(type) {
+                    attributes {
+                        title { a.title }
+                        a.replies?.let { cannedResponse { it } }
+                    }
+                    pluginAction = PluginActionRef(a.action, a.args ?: JsonObject(emptyMap()), a.inputArg)
+                }
+            }
+            // Anything invoked on the phone without a handler shows "Failed" on
+            // the watch (TimelineActionManager), so don't offer it.
+            else -> logger.w { "Dropping unsupported action type: ${a.type}" }
         }
     }
 }
@@ -248,12 +329,6 @@ private fun AttributesListBuilder.applyAttributesFrom(timelineLayoutJson: Timeli
     timelineLayoutJson.broadcaster?.let { string(TimelineAttribute.Broadcaster) { it } }
 }
 
-
-private fun String.asActionType(): TimelineItem.Action.Type? = when (this) {
-    "openWatchApp" -> TimelineItem.Action.Type.OpenWatchapp
-    "http" -> TimelineItem.Action.Type.HTTP
-    else -> null
-}
 
 private fun String.asTimelineIcon(): TimelineIcon? =
     TimelineIcon.fromCode(this).also {
@@ -306,7 +381,7 @@ private fun String.asDisplayRecurring(): UByte? = when (this) {
 }
 
 @Serializable
-data class TimelinePinJson(
+internal data class TimelinePinJson internal constructor(
     val id: String,
     val time: Instant,
     @SerialName("duration")
@@ -319,23 +394,30 @@ data class TimelinePinJson(
 )
 
 @Serializable
-data class TimelineNotificationJson(
+internal data class TimelineNotificationJson internal constructor(
     val layout: TimelineLayoutJson,
     val time: Instant? = null,
+    val actions: List<TimelineActionJson>? = null,
 )
 
 @Serializable
-data class TimelineReminderJson(
+internal data class TimelineReminderJson internal constructor(
     val layout: TimelineLayoutJson,
     val time: Instant,
 )
 
 @Serializable
-data class TimelineActionJson(
+internal data class TimelineActionJson internal constructor(
     val title: String,
     val type: String,
     /** uint32 passed to the watchapp via launch args (openWatchApp actions only). */
     val launchCode: UInt? = null,
+    /** The parent plugin's action to run, and its args (pluginAction actions only). */
+    val action: String? = null,
+    val args: JsonObject? = null,
+    /** Asks the user for a reply (voice, emoji or one of [replies]), passed in this arg. */
+    val inputArg: String? = null,
+    val replies: List<String>? = null,
 )
 
 /**
@@ -344,7 +426,7 @@ data class TimelineActionJson(
  */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
-data class TimelineLayoutJson(
+internal data class TimelineLayoutJson internal constructor(
     val type: String,
     val title: String? = null,
     val subtitle: String? = null,

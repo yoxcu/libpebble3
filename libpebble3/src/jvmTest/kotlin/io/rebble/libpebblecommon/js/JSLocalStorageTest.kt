@@ -1,6 +1,7 @@
 package io.rebble.libpebblecommon.js
 
 import io.rebble.libpebblecommon.connection.AppContext
+import io.rebble.libpebblecommon.host.testJvmHost
 import io.rebble.libpebblecommon.stoandlConfigDir
 import java.io.File
 import java.nio.file.Files
@@ -29,8 +30,8 @@ class JSLocalStorageTest {
         tempDir.toFile().deleteRecursively()
     }
 
-    private fun pkjs() = GraalJSLocalStorageInterface(uuid, AppContext())
-    private fun pluginSession() = JsEngineLocalStorage(uuid, AppContext(), eval = {})
+    private fun pkjs() = GraalJSLocalStorageInterface(uuid, AppContext(testJvmHost()))
+    private fun pluginSession() = JsEngineLocalStorage(uuid, AppContext(testJvmHost()), eval = {})
 
     private fun storedOnDisk() = Properties().apply {
         File(File(stoandlConfigDir(), "pkjs"), "$uuid.properties").inputStream().use { load(it) }

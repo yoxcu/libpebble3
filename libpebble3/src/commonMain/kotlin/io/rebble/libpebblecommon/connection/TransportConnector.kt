@@ -48,7 +48,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Instant.Companion.DISTANT_PAST
 
-enum class ConnectionFailureReason {
+public enum class ConnectionFailureReason {
     RegisterGattServer,
     FailedToConnect,
     ConnectTimeout,
@@ -72,23 +72,27 @@ enum class ConnectionFailureReason {
     ClassicDisconnected,
     SocketConnectionFailed,
     SocketDisconnected,
+    PeripheralNotFound,
 }
 
-sealed class PebbleConnectionResult {
+/** After this many consecutive [ConnectionFailureReason.PeripheralNotFound] failures, stop auto-connecting. */
+public const val PERIPHERAL_NOT_FOUND_MAX_ATTEMPTS: Int = 3
+
+internal sealed class PebbleConnectionResult {
     data class Success(val reversePpogVersion: ReversePpogVersion?) : PebbleConnectionResult()
 
     data class Failed(val reason: ConnectionFailureReason) : PebbleConnectionResult()
 }
 
-interface TransportConnector {
+internal interface TransportConnector {
     suspend fun connect(knownWatchProperties: KnownWatchProperties?, lastError: ConnectionFailureReason?): PebbleConnectionResult
     suspend fun disconnect()
     val disconnected: Deferred<ConnectionFailureReason>
 }
 
-class WasDisconnected(val disconnected: Deferred<ConnectionFailureReason>)
+internal class WasDisconnected(val disconnected: Deferred<ConnectionFailureReason>)
 
-sealed class ConnectingPebbleState {
+internal sealed class ConnectingPebbleState {
     abstract val identifier: PebbleIdentifier
 
     data class Inactive(override val identifier: PebbleIdentifier) : ConnectingPebbleState()
@@ -114,26 +118,26 @@ sealed class ConnectingPebbleState {
     }
 }
 
-fun ConnectingPebbleState?.reversePpogVersion(): ReversePpogVersion? = when (this) {
+internal fun ConnectingPebbleState?.reversePpogVersion(): ReversePpogVersion? = when (this) {
     is ConnectingPebbleState.Connected.ConnectedInPrf -> reversePpogVersion
     is ConnectingPebbleState.Connected.ConnectedNotInPrf -> reversePpogVersion
     is ConnectingPebbleState.Negotiating -> reversePpogVersion
     else -> null
 }
 
-fun ConnectingPebbleState?.isActive(): Boolean = when (this) {
+internal fun ConnectingPebbleState?.isActive(): Boolean = when (this) {
     is Connected.ConnectedInPrf, is Connected.ConnectedNotInPrf, is Connecting, is Negotiating -> true
     is Failed, is Inactive, null -> false
 }
 
-interface PebbleConnector {
+internal interface PebbleConnector {
     suspend fun connect(knownWatchProperties: KnownWatchProperties?, lastError: ConnectionFailureReason? = null)
     fun disconnect()
     val disconnected: WasDisconnected
     val state: StateFlow<ConnectingPebbleState>
 }
 
-class RealPebbleConnector(
+internal class RealPebbleConnector(
     private val transportConnector: TransportConnector,
     private val identifier: PebbleIdentifier,
     private val scope: ConnectionCoroutineScope,
@@ -171,7 +175,7 @@ class RealPebbleConnector(
     private val logger = Logger.withTag("PebbleConnector-$identifier")
     private val _state = MutableStateFlow<ConnectingPebbleState>(Inactive(identifier))
     override val state: StateFlow<ConnectingPebbleState> = _state.asStateFlow()
-    override val disconnected = WasDisconnected(transportConnector.disconnected)
+    override val disconnected: WasDisconnected = WasDisconnected(transportConnector.disconnected)
 
     override suspend fun connect(knownWatchProperties: KnownWatchProperties?, lastError: ConnectionFailureReason?) {
         _state.value = Connecting(identifier)
@@ -242,6 +246,7 @@ class RealPebbleConnector(
             runningFwVersion = watchInfo.runningFwVersion,
         )
         firmwareUpdateManager.init(watchInfo)
+        languagePackInstaller.init(watchInfo)
         logDumpService.init(watchInfo.capabilities.contains(ProtocolCapsFlag.SupportsInfiniteLogDump))
 
         val ignoreMissingPrfOnThisDevice =
@@ -261,6 +266,7 @@ class RealPebbleConnector(
 
             else -> false
         }
+        devConnectionManager.init()
         if (recoveryMode) {
             _state.value = Connected.ConnectedInPrf(
                 identifier = identifier,
@@ -289,7 +295,7 @@ class RealPebbleConnector(
         appFetchProvider.init(watchInfo.platform.watchType)
         appMessageService.init()
         companionAppLifecycleManager.init(identifier, watchInfo)
-        phoneControlManager.init()
+        phoneControlManager.init(watchInfo.capabilities)
         musicControlManager.init()
         notificationImageProvider.register(imagingService)
         imagingService.init()

@@ -1,13 +1,9 @@
 package io.rebble.libpebblecommon.connection
 
-import io.rebble.libpebblecommon.storage.PluginSecrets
+import io.rebble.libpebblecommon.host.JvmHost
 
 /**
- * What the JVM host hands libpebble3 in place of an Android Context.
- *
- * [pluginSecrets] backs plugins' `Pebble.secureStorage` (and its cleanup when an app is removed).
- * Without it every secure-storage call fails, rather than dropping the secret.
+ * What a JVM host hands libpebble3 in place of an Android Context: everything it supplies, in one typed
+ * [JvmHost]. Built only by createJvmLibPebble (and tests); read only by the jvm platformModule and actuals.
  */
-actual class AppContext(
-    val pluginSecrets: PluginSecrets? = null,
-)
+public actual class AppContext internal constructor(internal val host: JvmHost)

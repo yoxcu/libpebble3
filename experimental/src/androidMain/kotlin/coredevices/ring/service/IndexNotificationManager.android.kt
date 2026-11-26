@@ -4,15 +4,16 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.PendingIntentCompat
 import androidx.core.net.toUri
+import coredevices.ring.R
 import kotlin.math.roundToInt
 
 const val INDEX_TRANSFER_NOTIFICATION_CHANNEL_ID = "index_transfer"
-const val INDEX_TRANSFER_NOTIFICATION_CHANNEL_NAME = "Index Recordings"
 const val INDEX_ACTION_NOTIFICATION_CHANNEL_ID = "index_action"
-const val INDEX_ACTION_NOTIFICATION_CHANNEL_NAME = "Index Action"
 
 private fun IndexNotificationChannel.channelId() = when (this) {
     IndexNotificationChannel.Default -> INDEX_TRANSFER_NOTIFICATION_CHANNEL_ID
@@ -23,6 +24,25 @@ actual class PlatformIndexNotificationManager(
     private val context: Context,
 ) {
     val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private var channelsCreated = false
+
+    // Notifications are also posted while the ring service is down, so create the channels here.
+    private fun ensureChannels() {
+        if (channelsCreated) return
+        val manager = NotificationManagerCompat.from(context)
+        manager.createNotificationChannel(
+            NotificationChannelCompat.Builder(INDEX_TRANSFER_NOTIFICATION_CHANNEL_ID, NotificationManager.IMPORTANCE_DEFAULT)
+                .setName(context.getString(R.string.index_transfer_channel_name))
+                .build()
+        )
+        manager.createNotificationChannel(
+            NotificationChannelCompat.Builder(INDEX_ACTION_NOTIFICATION_CHANNEL_ID, NotificationManager.IMPORTANCE_DEFAULT)
+                .setName(context.getString(R.string.index_action_channel_name))
+                .build()
+        )
+        channelsCreated = true
+    }
+
     private fun buildDebugNotification(channelId: String) =
         NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
@@ -30,11 +50,16 @@ actual class PlatformIndexNotificationManager(
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setAutoCancel(true)
     actual fun notify(notification: GenericNotification) {
-        val uriIntent = notification.deepLink?.let {
-            Intent(context, Class.forName("coredevices.coreapp.MainActivity")).apply {
-                data = it.toUri()
-                action = Intent.ACTION_VIEW
-                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP
+        ensureChannels()
+        val uriIntent = notification.deepLink?.toUri()?.let { uri ->
+            if (uri.scheme == "https" || uri.scheme == "http") {
+                Intent(Intent.ACTION_VIEW, uri)
+            } else {
+                Intent(context, Class.forName("coredevices.coreapp.MainActivity")).apply {
+                    data = uri
+                    action = Intent.ACTION_VIEW
+                    flags = Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
             }
         }
         val notif = buildDebugNotification(notification.channel.channelId())

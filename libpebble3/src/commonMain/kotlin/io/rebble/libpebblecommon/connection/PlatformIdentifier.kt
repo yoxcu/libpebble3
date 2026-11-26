@@ -5,7 +5,7 @@ import io.rebble.libpebblecommon.BleConfigFlow
 import io.rebble.libpebblecommon.connection.bt.ble.BlePlatformConfig
 import io.rebble.libpebblecommon.connection.bt.ble.transport.impl.createBlePlatformIdentifier
 
-sealed class PlatformIdentifier {
+internal sealed class PlatformIdentifier {
     // peripheral is nullable: the JVM/Linux (BlueZ) transport doesn't use a kable peripheral.
     data class BlePlatformIdentifier(val peripheral: Peripheral?, val autoConnect: Boolean = false) : PlatformIdentifier()
     data class SocketPlatformIdentifier(val addr: String) : PlatformIdentifier()
@@ -13,7 +13,7 @@ sealed class PlatformIdentifier {
 }
 
 
-interface CreatePlatformIdentifier {
+internal interface CreatePlatformIdentifier {
     fun identifier(
         identifier: PebbleIdentifier,
         name: String,
@@ -21,7 +21,7 @@ interface CreatePlatformIdentifier {
     ): PlatformIdentifier?
 }
 
-class RealCreatePlatformIdentifier(
+internal class RealCreatePlatformIdentifier(
     private val bleConfig: BleConfigFlow,
     private val blePlatformConfig: BlePlatformConfig,
 ) : CreatePlatformIdentifier {

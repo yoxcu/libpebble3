@@ -29,7 +29,7 @@ import kotlin.time.Duration.Companion.seconds
  * stoandl's asks the user on a Pair/Repair window, accepts otherwise; the user confirms on the watch)
  * and resolves the SPP RFCOMM channel via SDP, falling back to [PebbleBtClassicIdentifier.rfcommChannel].
  */
-class BluezBtClassicConnector internal constructor(
+internal class BluezBtClassicConnector internal constructor(
     private val identifier: PebbleBtClassicIdentifier,
     private val pebbleProtocolStreams: PebbleProtocolStreams,
     private val connectionCoroutineScope: ConnectionCoroutineScope,

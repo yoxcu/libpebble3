@@ -1,5 +1,7 @@
 import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 
 plugins {
@@ -13,7 +15,7 @@ plugins {
 }
 
 // Android SDK is optional — when absent (e.g. Linux-only builds) we skip all Android targets.
-// Decided once in settings.gradle.kts (an SDK is configured and Gradle is 9 or newer).
+// Decided once in settings.gradle.kts (a standalone build, an SDK, and a Gradle AGP runs on).
 val enableAndroid = gradle.extra["enableAndroid"] as Boolean
 
 if (enableAndroid) {
@@ -41,6 +43,8 @@ room {
 val enableIosTarget = System.getProperty("os.name").contains("mac", ignoreCase = true)
 
 kotlin {
+    explicitApi()
+
     // Compile this module *against* a JDK 25 toolchain (auto-detected; the Gradle 8.14 daemon stays
     // on JDK 21). The BT Classic RFCOMM socket (BluezRfcommSocket.jvm.kt, jvmMain) uses
     // java.lang.foreign, only on the bootclasspath from JDK 22 on — without a JDK 25 jdkHome the
@@ -50,6 +54,21 @@ kotlin {
     //
     // The emitted bytecode is still JDK 21 (jvmTarget below), NOT 25 — see the jvm{} block.
     jvmToolchain(25)
+
+    // nonJvmMain: every target but jvm (Android when gated on, iOS). Upstream's io.github.coredevices.speex
+    // (720b6eee, SpeexAudioFrameDecoder) publishes android and native variants only, no jvm: as a
+    // commonMain dependency it would leave the jvm target unresolvable, so it lives here and the JVM
+    // decodes Speex through its own libspeex binding (stoandl's FFM decoder).
+    @OptIn(ExperimentalKotlinGradlePluginApi::class)
+    applyDefaultHierarchyTemplate {
+        common {
+            group("nonJvm") {
+                withCompilations {
+                    it.platformType != KotlinPlatformType.jvm && it.platformType != KotlinPlatformType.common
+                }
+            }
+        }
+    }
 
     targets.configureEach {
         compilations.configureEach {
@@ -155,7 +174,6 @@ kotlin {
             implementation(libs.ktor.server.websockets)
             api(libs.kotlinx.datetime)
             implementation(libs.koin.core)
-            implementation(libs.compose.ui)
             implementation(project(":blobannotations"))
             implementation(libs.settings)
             implementation(libs.settings.serialization)
@@ -166,13 +184,33 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.coroutines.test)
             implementation(libs.ktor.client.mock)
+            implementation(libs.settings.test)
         }
+
+        // ---- stoandl: upstream commonTest exclude list (begin) ----
+        // Upstream's commonTest is kept byte-identical (never edit it: take upstream on every bump). A test
+        // that asserts behaviour the fork replaced on purpose is left out here, its other cases moved to the
+        // fork's own test.
+        commonTest {
+            kotlin.exclude(
+                // fromInt(42) == TenMin: the fork keeps an unnamed code verbatim (d9ca19b5); its cases live
+                // in HrmPreferencesValueTest.
+                "io/rebble/libpebblecommon/database/entity/HrmPreferencesTest.kt",
+            )
+        }
+        // ---- stoandl: upstream commonTest exclude list (end) ----
 
         if (enableAndroid) {
             androidMain.dependencies {
                 implementation(libs.androidx.core.ktx)
+                implementation(libs.androidx.documentfile)
                 implementation(libs.pebblekit)
             }
+        }
+
+        // maybeCreate: the template's source set is the same one, whether or not it exists yet here.
+        maybeCreate("nonJvmMain").dependencies {
+            implementation(libs.coredevices.speex)
         }
 
         iosMain.dependencies {
@@ -181,10 +219,42 @@ kotlin {
         }
 
         jvmMain.dependencies {
+            implementation(libs.ktor.cio) // stoandl: createHttpClient() on CIO (WireBytes.jvm.kt)
             implementation("com.github.hypfvieh:dbus-java-core:5.2.0")
             implementation("com.github.hypfvieh:dbus-java-transport-native-unixsocket:5.2.0")
             implementation("org.graalvm.polyglot:polyglot:25.0.3")
             implementation("org.graalvm.polyglot:js-community:25.0.3")
+        }
+
+        // stoandl: jvmTest also compiles upstream's src/androidHostTest, kept byte-identical to upstream
+        // (its plain-JVM tests and resources run here; never copy them into src/jvmTest). The list below
+        // is the ONE place a test is left out; every entry says why. Patterns are relative to the source
+        // root and apply to every jvmTest directory, so a fork twin of an excluded test must have its own
+        // name (WatchManagerJvmTest, PPoGJvmTest). When a bump adds a test to androidHostTest, either it
+        // compiles here or it gets an entry.
+        jvmTest {
+            kotlin.srcDir("src/androidHostTest/kotlin")
+            resources.srcDir("src/androidHostTest/resources")
+            // ---- stoandl: androidHostTest exclude list (begin) ----
+            kotlin.exclude(
+                // android/androidx imports
+                "io/rebble/libpebblecommon/music/SkipBehaviourTest.kt",              // android.media.session
+                "io/rebble/libpebblecommon/notification/IncomingBatchTest.kt",       // androidx.core
+                "io/rebble/libpebblecommon/plugin/CellGenerationTest.kt",            // android.telephony.TelephonyManager
+                // subject in androidMain (no android import, but nothing to test on jvm)
+                "io/rebble/libpebblecommon/notification/DisplayedNotificationTest.kt", // NotificationActionHandler.android displayedItemAt
+                "io/rebble/libpebblecommon/notification/GroupSummaryTest.kt",          // NotificationHandler.summaryStillNeeded
+                "io/rebble/libpebblecommon/notification/NotificationAppsSyncTest.kt",  // needsLabelReload
+                "io/rebble/libpebblecommon/notification/NotificationImageStoreTest.kt", // androidMain NotificationImageStore
+                "io/rebble/libpebblecommon/notification/NotificationSenderTest.kt",    // selectSender (androidMain)
+                "io/rebble/libpebblecommon/pebblekit/two/DatalogDeliveryTest.kt",      // pebblekit.two (androidMain)
+                "io/rebble/libpebblecommon/plugin/NotificationsPluginTest.kt",         // shadeNotification (androidMain NotificationsPlugin)
+                "io/rebble/libpebblecommon/notification/NotificationDecisionTest.kt",  // decideNotification, LibPebbleNotification
+                // fork twins in src/jvmTest (upstream's cases merged in there)
+                "io/rebble/libpebblecommon/connection/WatchManagerTest.kt",            // AppContext(ContextWrapper) → WatchManagerJvmTest
+                "io/rebble/libpebblecommon/connection/bt/ble/ppog/PPoGTest.kt",        // fork's 30 s forward init timeout → PPoGJvmTest
+            )
+            // ---- stoandl: androidHostTest exclude list (end) ----
         }
 
         jvmTest.dependencies {
@@ -206,10 +276,30 @@ kotlin {
                 implementation(libs.kotlin.test)
                 implementation(libs.kotlin.test.junit)
                 implementation(libs.coroutines.test)
+                implementation(libs.settings.test)
             }
         }
     }
 }
+
+// ---- stoandl: hermetic jvmTest (begin) ----
+// The JVM actuals keep their state under user.home (Java Preferences = the graph's Settings) and
+// stoandlConfigDir() (the Room database, locker cache, PKJS storage), which falls back to user.home when
+// XDG_CONFIG_HOME is blank. A throwaway home, emptied before each run, keeps every test off the real
+// ones without a test seam in production code (KoinGraphTest checks it before building the graph).
+tasks.named<Test>("jvmTest") {
+    val hermeticHome = layout.buildDirectory.dir("jvmTest-home")
+    val homePath = hermeticHome.get().asFile.absolutePath
+    systemProperty("user.home", homePath)
+    systemProperty("libpebble3.hermeticHome", homePath)
+    environment("XDG_CONFIG_HOME", "")
+    doFirst {
+        val home = hermeticHome.get().asFile
+        listOf(".config", ".java").forEach { home.resolve(it).deleteRecursively() }
+        home.mkdirs()
+    }
+}
+// ---- stoandl: hermetic jvmTest (end) ----
 
 // Otherwise it doesn't trigger our blobdbgen processor when compiling code
 // https://github.com/google/ksp/issues/567
@@ -241,6 +331,7 @@ afterEvaluate {
 }
 
 dependencies {
+//    add("kspCommonMainMetadata", libs.room.compiler)
     add("kspCommonMainMetadata", project(":blobdbgen"))
     add("kspJvm", libs.room.compiler)
     if (enableAndroid) {
@@ -252,3 +343,16 @@ dependencies {
         add("kspIosSimulatorArm64", libs.room.compiler)
     }
 }
+
+/*project.afterEvaluate {
+    tasks.withType(PublishToMavenRepository::class.java) {
+        onlyIf {
+            !publication.name.contains("ios")
+        }
+    }
+    tasks.withType(Jar::class.java) {
+        onlyIf {
+            !name.contains("ios")
+        }
+    }
+}*/

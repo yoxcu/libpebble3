@@ -30,15 +30,23 @@ import coredevices.coreapp.ui.screens.WatchOnboardingScreen
 import coredevices.pebble.PebbleDeepLinkHandler
 import coredevices.pebble.ui.PebbleRoutes
 import coredevices.pebble.ui.addPebbleRoutes
+import coredevices.pebble.ui.toNavBarRoute
 import coredevices.ring.ui.navigation.addRingRoutes
 import coredevices.ring.ui.screens.IndexScreen
 import coredevices.ring.ui.theme.IndexThemeHost
 import coredevices.ui.GenericWebViewScreen
+import coredevices.util.BugReportContext
 import coredevices.util.CommonBuildKonfig
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import coreapp.composeapp.generated.resources.Res
+import coreapp.composeapp.generated.resources.nav_alpha_test_instructions
+import coreapp.composeapp.generated.resources.nav_getting_started
+import coreapp.composeapp.generated.resources.nav_whats_new_app
+import coreapp.composeapp.generated.resources.nav_whats_new_pebbleos
+import org.jetbrains.compose.resources.stringResource
 
 private val logger = Logger.withTag("AppNavHost")
 
@@ -88,6 +96,14 @@ fun AppNavHost(navController: NavHostController, startDestination: Any) {
     val coreNav = remember {
         object : CoreNav {
             override fun navigateTo(route: CoreRoute) {
+                if (route is CommonRoutes.LockerAppRoute) {
+                    pebbleDeepLinks.navigateToTab(route.toNavBarRoute())
+                    return
+                }
+                if (route is CommonRoutes.LockerTabRoute) {
+                    pebbleDeepLinks.navigateToLockerTab(route.initialTab)
+                    return
+                }
                 if (route == PebbleRoutes.WatchHomeRoute) {
                     navController.popBackStack(CommonRoutes.OnboardingRoute, true)
                 }
@@ -129,7 +145,7 @@ fun AppNavHost(navController: NavHostController, startDestination: Any) {
         if (CommonBuildKonfig.QA) {
             composable<CommonRoutes.BugReport>(
                 deepLinks = listOf(
-                    NavDeepLink("pebblecore://deep-link/bug-report?pebble={pebble}")
+                    NavDeepLink("pebblecore://deep-link/bug-report?pebble={pebble}&context={context}&text={text}")
                 )
             ) {
                 val route: CommonRoutes.BugReport = it.toRoute()
@@ -138,12 +154,14 @@ fun AppNavHost(navController: NavHostController, startDestination: Any) {
                     pebble = route.pebble,
                     recordingPath = route.recordingPath,
                     screenshotPath = route.screenshotPath,
+                    screenContext = BugReportContext.decodeBugReportContext(route.context),
+                    initialText = route.text,
                 )
             }
             composable<CommonRoutes.AlphaTestInstructionsRoute> {
                 GenericWebViewScreen(
                     coreNav = coreNav,
-                    title = "Alpha Test Instructions",
+                    title = stringResource(Res.string.nav_alpha_test_instructions),
                     url = "https://ndocs.repebble.com/alpha-tester-guide",
                 )
             }
@@ -166,21 +184,21 @@ fun AppNavHost(navController: NavHostController, startDestination: Any) {
             composable<CommonRoutes.RoadmapChangelogRoute> {
                 GenericWebViewScreen(
                     coreNav = coreNav,
-                    title = "What's new in the app",
+                    title = stringResource(Res.string.nav_whats_new_app),
                     url = "https://ndocs.repebble.com/changelog",
                 )
             }
             composable<CommonRoutes.PebbleOsChangelogRoute> {
                 GenericWebViewScreen(
                     coreNav = coreNav,
-                    title = "What’s new in PebbleOS",
+                    title = stringResource(Res.string.nav_whats_new_pebbleos),
                     url = "https://ndocs.repebble.com/pebbleos-changelog",
                 )
             }
             composable<CommonRoutes.TroubleshootingRoute> {
                 GenericWebViewScreen(
                     coreNav = coreNav,
-                    title = "Getting Started & Troubleshooting",
+                    title = stringResource(Res.string.nav_getting_started),
                     url = "https://pbl.zip/in-app-getting-started-and-troubleshooting",
                 )
             }

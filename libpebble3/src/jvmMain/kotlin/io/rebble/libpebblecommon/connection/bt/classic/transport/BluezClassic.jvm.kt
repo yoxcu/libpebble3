@@ -70,7 +70,7 @@ internal fun findClassicAdapterPath(conn: DBusConnection): String? = try {
  * BluezBleScanner but with Transport=bredr, emitting a [PebbleBtClassicIdentifier]. A discovered
  * device object is what lets the connector's Device1.Pair() do a BR/EDR bond.
  */
-class BluezClassicScanner : ClassicScanner {
+internal class BluezClassicScanner : ClassicScanner {
     private companion object {
         // Process-lifetime connection so discovered (temporary) device objects survive between cycles.
         private val sharedConn: DBusConnection by lazy {

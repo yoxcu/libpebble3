@@ -6,7 +6,7 @@ import org.koin.core.module.Module
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
-actual val pkjsPlatformModule: Module = module {
+internal actual val pkjsPlatformModule: Module = module {
     factory { params ->
         JavascriptCoreJsRunner(
             appContext = get(),
@@ -26,7 +26,8 @@ actual val pkjsPlatformModule: Module = module {
             pluginRegistry = get(),
             httpClient = get(),
             permissions = get(),
-            runningApps = get(),
+            pluginClient = get(),
+            dataUsage = get(),
         )
     } bind JsRunner::class
 }

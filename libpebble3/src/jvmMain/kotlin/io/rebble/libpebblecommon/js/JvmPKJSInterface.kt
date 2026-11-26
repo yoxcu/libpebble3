@@ -1,14 +1,13 @@
 package io.rebble.libpebblecommon.js
 
 import co.touchlab.kermit.Logger
-import io.rebble.libpebblecommon.connection.LibPebble
 
-class JvmPKJSInterface(
+internal class JvmPKJSInterface(
     jsRunner: JsRunner,
     device: CompanionAppDevice,
-    libPebble: LibPebble,
+    remoteTimelineEmulator: RemoteTimelineEmulator,
     jsTokenUtil: JsTokenUtil,
-) : PKJSInterface(jsRunner, device, libPebble, jsTokenUtil) {
+) : PKJSInterface(jsRunner, device, remoteTimelineEmulator, jsTokenUtil) {
     private val logger = Logger.withTag("JvmPKJS-${jsRunner.appInfo.longName}")
 
     override fun showToast(toast: String) {

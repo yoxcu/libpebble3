@@ -1,6 +1,6 @@
 package io.rebble.libpebblecommon.util
 
-actual class Bitmap {
+internal actual class Bitmap {
     actual val width: Int
         get() = throw UnsupportedOperationException("Not supported on generic JVM")
     actual val height: Int
