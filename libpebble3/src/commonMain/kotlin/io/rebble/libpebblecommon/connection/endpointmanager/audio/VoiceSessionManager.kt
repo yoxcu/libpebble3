@@ -3,7 +3,7 @@ package io.rebble.libpebblecommon.connection.endpointmanager.audio
 import co.touchlab.kermit.Logger
 import io.rebble.libpebblecommon.SystemAppIDs
 import io.rebble.libpebblecommon.WatchConfigFlow
-import io.rebble.libpebblecommon.connection.endpointmanager.CompanionAppLifecycleManager
+import io.rebble.libpebblecommon.connection.ConnectedPebble
 import io.rebble.libpebblecommon.di.ConnectionCoroutineScope
 import io.rebble.libpebblecommon.packets.AudioStream
 import io.rebble.libpebblecommon.packets.AudioStreamSetupResult
@@ -65,7 +65,8 @@ internal class VoiceSessionManager(
     private val audioStreamService: AudioStreamService,
     private val watchScope: ConnectionCoroutineScope,
     private val transcriptionProvider: TranscriptionProvider,
-    private val companionAppLifecycleManager: CompanionAppLifecycleManager,
+    // stoandl: the interface of the one member it reads, so a test can build the manager (VoiceSessionManagerTest).
+    private val companionAppLifecycleManager: ConnectedPebble.CompanionAppControl,
     private val audioFrameDecoder: AudioFrameDecoder,
     private val permissions: AppPermissions,
     private val watchConfig: WatchConfigFlow, // stoandl: plugin switch

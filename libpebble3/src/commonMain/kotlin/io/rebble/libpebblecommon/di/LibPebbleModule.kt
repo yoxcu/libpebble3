@@ -16,6 +16,7 @@ import io.rebble.libpebblecommon.calendar.PhoneCalendarSyncer
 import io.rebble.libpebblecommon.calls.MissedCallSyncer
 import io.rebble.libpebblecommon.connection.AnalyticsEvents
 import io.rebble.libpebblecommon.connection.AppContext
+import io.rebble.libpebblecommon.connection.ConnectedPebble
 import io.rebble.libpebblecommon.connection.ConnectionFailureHandler
 import io.rebble.libpebblecommon.connection.Contacts
 import io.rebble.libpebblecommon.connection.CreatePlatformIdentifier
@@ -645,7 +646,7 @@ internal fun initKoin(
                     scopedOf(::TimelineActionManager)
                     scopedOf(::AppFetchProvider)
                     scopedOf(::DebugPebbleProtocolSender)
-                    scopedOf(::CompanionAppLifecycleManager)
+                    scopedOf(::CompanionAppLifecycleManager) bind ConnectedPebble.CompanionAppControl::class // stoandl: VoiceSessionManager
                     scopedOf(::BlobDB)
                     scopedOf(::PhoneControlManager)
                     scopedOf(::MusicControlManager)
