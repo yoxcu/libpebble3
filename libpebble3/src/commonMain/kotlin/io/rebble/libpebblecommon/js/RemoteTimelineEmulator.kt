@@ -147,15 +147,7 @@ public class RemoteTimelineEmulator internal constructor(
 
     internal suspend fun showSimpleNotification(appUuid: Uuid, title: String, body: String) {
         if (!mayShowNotifications(appUuid)) return
-        timelineNotificationRealDao.insertOrReplace(
-            buildTimelineNotification(parentId = appUuid, timestamp = Clock.System.now()) {
-                layout = TimelineItemLayout.GenericNotification
-                attributes {
-                    title { title }
-                    body { body }
-                }
-            }
-        )
+        timelineNotificationRealDao.insertOrReplace(asSimpleNotification(appUuid, title, body))
     }
 
     private suspend fun mayShowNotifications(appUuid: Uuid): Boolean =
@@ -257,7 +249,31 @@ internal fun asNotification(jsonNotification: TimelineNotificationJson, appUuid:
         }
         actions {
             applyActionsFrom(jsonNotification.actions)
+            dismiss()
         }
+    }
+}
+
+internal fun asSimpleNotification(appUuid: Uuid, title: String, body: String): TimelineNotification =
+    buildTimelineNotification(parentId = appUuid, timestamp = Clock.System.now()) {
+        layout = TimelineItemLayout.GenericNotification
+        attributes {
+            title { title }
+            body { body }
+        }
+        actions {
+            dismiss()
+        }
+    }
+
+/**
+ * PebbleOS offers Dismiss (and Dismiss All) only on a notification that carries this action, so without it an
+ * app's notification stays on the wrist until the list rotates it out. The phone's notification action handler
+ * answers it (no plugin handler is involved), as it does for every other notification.
+ */
+private fun ActionsListBuilder.dismiss() {
+    action(TimelineActionType.Dismiss) {
+        attributes { title { "Dismiss" } }
     }
 }
 

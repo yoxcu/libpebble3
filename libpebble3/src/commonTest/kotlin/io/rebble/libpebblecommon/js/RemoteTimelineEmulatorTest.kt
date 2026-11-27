@@ -98,7 +98,7 @@ class RemoteTimelineEmulatorTest {
             }
             """.trimIndent()
         )!!
-        val reply = notification.content.actions.single()
+        val reply = notification.content.actions.single { it.pluginAction != null }
         assertEquals(TimelineActionType.Response, reply.type)
         assertEquals(
             listOf("Yes", "No"),
@@ -126,8 +126,27 @@ class RemoteTimelineEmulatorTest {
         assertEquals(APP_UUID, notification.content.parentId)
         assertEquals(TimelineItemLayout.GenericNotification, notification.content.layout)
         assertEquals("Buy milk", notification.content.attributes.text(TimelineAttribute.Body))
-        assertEquals("complete", notification.content.actions.single().pluginAction?.action)
+        assertEquals(
+            listOf(TimelineActionType.Generic, TimelineActionType.Dismiss),
+            notification.content.actions.map { it.type },
+        )
+        assertEquals("complete", notification.content.actions.first().pluginAction?.action)
         assertNull(notificationFrom("""{ "layout": { "type": "genericPin", "title": "x" } }"""))
+    }
+
+    /** PebbleOS offers Dismiss only on a notification that carries the action, so every app notification gets one. */
+    @Test
+    fun appNotificationsCanBeDismissedOnTheWatch() {
+        val bare = notificationFrom("""{ "layout": { "type": "genericNotification", "title": "Hi" } }""")!!
+        val simple = asSimpleNotification(APP_UUID, "Hi", "there")
+        for (notification in listOf(bare, simple)) {
+            val dismiss = notification.content.actions.single()
+            assertEquals(TimelineActionType.Dismiss, dismiss.type)
+            assertNull(dismiss.pluginAction, "answered by the phone, not by the plugin")
+            assertEquals("Dismiss", dismiss.attributes.text(TimelineAttribute.Title))
+        }
+        assertEquals(APP_UUID, simple.content.parentId)
+        assertEquals("there", simple.content.attributes.text(TimelineAttribute.Body))
     }
 
     /** The pin from MOB-6823: everything below title/subtitle used to be dropped. */
