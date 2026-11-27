@@ -38,7 +38,9 @@ import io.rebble.libpebblecommon.util.Endian
 import io.rebble.libpebblecommon.util.asTimelineColor
 import io.rebble.libpebblecommon.util.toPebbleColor
 import io.rebble.libpebblecommon.util.toProtocolNumber
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
+import kotlinx.datetime.isoDayNumber
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.coroutines.cancellation.CancellationException
@@ -85,6 +87,10 @@ internal data class WatchPrefItem(
         }
         if (!type.isReadBy(params.capabilities)) { // stoandl
             logger.d { "Not sending watch pref $id: a watch with ${type.retiredBy} reads the key as something else" }
+            return null
+        }
+        if (!type.isTakenBy(params.firmwareVersion)) { // stoandl
+            logger.d { "Not sending watch pref $id: from PebbleOS ${type.retiredFrom} the watch only mirrors it from its Quiet Time schedules" }
             return null
         }
         // stoandl: an option newer than the watch's firmware is refused (or reset to the default), so it waits
@@ -154,6 +160,18 @@ internal data class WatchPrefItem(
                     struct.toBytes()
                 }
 
+                // stoandl: an unused slot goes as zeros; one the watch wouldn't take isn't sent (it would
+                // revert it and leave the record dirty).
+                WatchPrefType.TypeQuietTimeSlot -> {
+                    val slot = QuietTimeSlot.fromJson(value)
+                    if (slot.used && !slot.isValid()) {
+                        logger.w { "Invalid Quiet Time schedule $id: $value" }
+                        null
+                    } else {
+                        slot.toBytes()
+                    }
+                }
+
                 WatchPrefType.TypeColor -> {
                     val color = TimelineColor.findByName(value)
                     if (color == null) {
@@ -190,6 +208,7 @@ public enum class WatchPrefType {
     TypeQuickLaunch,
     TypeColor,
     TypeSchedule,
+    TypeQuietTimeSlot, // stoandl: QuietTimeSlot, a 9-byte struct
 }
 
 private val json = Json { ignoreUnknownKeys = true }
@@ -306,6 +325,167 @@ public data class QuietTimeSchedule(
     }
 }
 
+/**
+ * Fork (stoandl): one of the five Quiet Time schedules of PebbleOS 4.42 (`DoNotDisturbScheduleSlot` in
+ * do_not_disturb.h, keys `qtSchedule0` to `qtSchedule4`; the same at v4.47.3), which replaced the weekday
+ * and weekend schedules ([QuietTimeSlotWatchPref.retiredLegacy]). [kind] is one of the KIND_ constants,
+ * [days] the days of a [KIND_CUSTOM] slot as a `PBL_CRON_WDAY_` mask (Sunday is bit 0). A [legacy] slot
+ * is one the watch migrated from an old weekday or weekend schedule; it keeps that schedule's rule until
+ * its days change ([isActiveAt]).
+ */
+@Serializable
+internal data class QuietTimeSlot(
+    val used: Boolean,
+    val enabled: Boolean,
+    val kind: Int,
+    val days: Int,
+    val schedule: QuietTimeSchedule,
+    val legacy: Boolean,
+) {
+    /** The days the slot applies to, as a `PBL_CRON_WDAY_` mask; 0 for a kind this firmware doesn't
+     *  know (`do_not_disturb_schedule_slot_get_days`). */
+    fun daysMask(): Int = when (kind) {
+        KIND_EVERY_DAY -> ALL_DAYS
+        KIND_WEEKDAYS -> WEEKDAYS
+        KIND_WEEKENDS -> WEEKENDS
+        KIND_CUSTOM -> days and ALL_DAYS
+        else -> 0
+    }
+
+    /** Whether the watch takes the slot (`do_not_disturb_schedule_slot_is_valid`): a known kind, times
+     *  within the day and, for custom days, at least one day and no other bit. */
+    fun isValid(): Boolean {
+        if (kind !in KIND_EVERY_DAY..KIND_CUSTOM) return false
+        if (schedule.fromHour !in 0..23 || schedule.toHour !in 0..23) return false
+        if (schedule.fromMinute !in 0..59 || schedule.toMinute !in 0..59) return false
+        return kind != KIND_CUSTOM || (days != 0 && days and ALL_DAYS.inv() == 0)
+    }
+
+    /**
+     * Whether this slot puts the watch in Quiet Time at [now] (watch-local time): used, enabled and
+     * inside its period (`prv_is_in_slot_period`). A period whose end is before its start runs past
+     * midnight and belongs to the day it starts: a Wednesday 22:00-07:00 slot covers Thursday 02:00,
+     * not Wednesday 02:00. A [legacy] slot keeps the old rule instead: on each of its days, before the
+     * end and after the start. Start = end is never.
+     */
+    fun isActiveAt(now: LocalDateTime): Boolean {
+        if (!used || !enabled) return false
+        val from = schedule.fromHour * 60 + schedule.fromMinute
+        val to = schedule.toHour * 60 + schedule.toMinute
+        val minute = now.hour * 60 + now.minute
+        val days = daysMask()
+        val today = 1 shl (now.dayOfWeek.isoDayNumber % 7)
+        val onToday = days and today != 0
+        return when {
+            from < to -> onToday && minute >= from && minute < to
+            from == to -> false
+            legacy -> onToday && (minute >= from || minute < to)
+            else -> (onToday && minute >= from) || (nextDays(days) and today != 0 && minute < to)
+        }
+    }
+
+    /** The 9-byte struct the watch stores; an unused slot is all zeros, as the watch writes one. */
+    fun toBytes(): UByteArray {
+        if (!used) return UByteArray(SIZE)
+        return ubyteArrayOf(
+            1u, (if (enabled) 1 else 0).toUByte(), kind.toUByte(), days.toUByte(),
+            schedule.fromHour.toUByte(), schedule.fromMinute.toUByte(),
+            schedule.toHour.toUByte(), schedule.toMinute.toUByte(),
+            (if (legacy) 1 else 0).toUByte(),
+        )
+    }
+
+    /**
+     * The slot as stoandl writes it: `none` when unused, else `[off ]<days> HH:MM-HH:MM`, where `off` marks a
+     * disabled slot and the days are `every day`, `weekdays`, `weekends` or day names Monday first
+     * (`Mon,Wed`). [parse] takes it back.
+     */
+    fun text(): String {
+        if (!used) return NONE
+        val dayText = when (kind) {
+            KIND_EVERY_DAY -> "every day"
+            KIND_WEEKDAYS -> "weekdays"
+            KIND_WEEKENDS -> "weekends"
+            KIND_CUSTOM -> DAY_NAMES.filter { (bit, _) -> days and bit != 0 }.joinToString(",") { it.second }
+            else -> "unknown days"
+        }
+        return (if (enabled) "" else "off ") + "$dayText ${schedule.encode()}"
+    }
+
+    companion object {
+        const val KIND_EVERY_DAY: Int = 0
+        const val KIND_WEEKDAYS: Int = 1
+        const val KIND_WEEKENDS: Int = 2
+        const val KIND_CUSTOM: Int = 3
+        const val SIZE: Int = 9
+        private const val NONE = "none"
+        private const val ALL_DAYS = 0x7F
+        private const val WEEKDAYS = 0x3E
+        private const val WEEKENDS = 0x41
+
+        val UNUSED: QuietTimeSlot = QuietTimeSlot(false, false, KIND_EVERY_DAY, 0, QuietTimeSchedule(0, 0, 0, 0), false)
+
+        /** `PBL_CRON_WDAY_` bit → name, Monday first. */
+        private val DAY_NAMES = listOf(
+            0x02 to "Mon", 0x04 to "Tue", 0x08 to "Wed", 0x10 to "Thu", 0x20 to "Fri", 0x40 to "Sat", 0x01 to "Sun",
+        )
+        private val FULL_DAY_NAMES = listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+        private val TEXT = Regex("""^(?:(off)\s+)?(.+?)\s+(\S+\s*-\s*\S+)$""", RegexOption.IGNORE_CASE)
+
+        /** Each day in a `PBL_CRON_WDAY_` mask moved to the day after (`prv_next_days`). */
+        private fun nextDays(days: Int): Int = ((days shl 1) or (days shr 6)) and ALL_DAYS
+
+        private fun dayBit(name: String): Int? {
+            val n = name.trim().lowercase()
+            val index = DAY_NAMES.indexOfFirst { it.second.lowercase() == n }.takeIf { it >= 0 }
+                ?: FULL_DAY_NAMES.indexOf(n).takeIf { it >= 0 }
+                ?: return null
+            return DAY_NAMES[index].first
+        }
+
+        /**
+         * [value] in the [text] form (case and spaces ignored, day names also in full), or null when it isn't
+         * one or the watch wouldn't take it ([isValid]). The result is [legacy] only while [current] is and
+         * the days stay the same: the watch clears the flag of a slot whose days change, and of one
+         * written to a slot that wasn't in use (`prv_reload_schedule_slot`).
+         */
+        fun parse(value: String, current: QuietTimeSlot?): QuietTimeSlot? {
+            val trimmed = value.trim()
+            if (trimmed.equals(NONE, ignoreCase = true)) return UNUSED
+            val match = TEXT.matchEntire(trimmed) ?: return null
+            val (off, dayText, window) = match.destructured
+            val schedule = QuietTimeSchedule.parse(window) ?: return null
+            val (kind, days) = when (dayText.trim().lowercase().replace(Regex("\\s+"), " ")) {
+                "every day", "everyday", "daily" -> KIND_EVERY_DAY to 0
+                "weekdays" -> KIND_WEEKDAYS to 0
+                "weekends" -> KIND_WEEKENDS to 0
+                else -> KIND_CUSTOM to dayText.split(',').fold(0) { mask, day -> mask or (dayBit(day) ?: return null) }
+            }
+            val slot = QuietTimeSlot(true, off.isEmpty(), kind, days, schedule, legacy = false)
+            val legacy = current != null && current.used && current.legacy && current.daysMask() == slot.daysMask()
+            return slot.copy(legacy = legacy).takeIf { it.isValid() }
+        }
+
+        /** The 9-byte struct from the watch, or null for any other length. An unused slot reads as [UNUSED]. */
+        fun fromBytes(bytes: UByteArray): QuietTimeSlot? {
+            if (bytes.size != SIZE) return null
+            if (bytes[0].toInt() == 0) return UNUSED
+            return QuietTimeSlot(
+                used = true,
+                enabled = bytes[1].toInt() != 0,
+                kind = bytes[2].toInt(),
+                days = bytes[3].toInt(),
+                schedule = QuietTimeSchedule(bytes[4].toInt(), bytes[5].toInt(), bytes[6].toInt(), bytes[7].toInt()),
+                legacy = bytes[8].toInt() != 0,
+            )
+        }
+
+        fun fromJson(str: String): QuietTimeSlot = json.decodeFromString(str)
+    }
+
+    fun toJson(): String = json.encodeToString(this)
+}
+
 /** Fork (stoandl): a PebbleOS release; a `-suffix` build counts as its release. */
 internal data class WatchPrefMinFirmware(val major: Int, val minor: Int, val patch: Int = 0) {
     fun isMetBy(firmware: FirmwareVersion): Boolean = when {
@@ -343,6 +523,7 @@ public sealed interface WatchPref<T> {
             .plus(RgbColorWatchPref.entries)
             .plus(NumberWatchPref.entries)
             .plus(ScheduleWatchPref.entries)
+            .plus(QuietTimeSlotWatchPref.entries) // stoandl
 
         public fun from(id: String): WatchPref<*>? = enumeratePrefs().find { it.id == id }
     }
@@ -365,7 +546,22 @@ internal val WatchPref<*>.minFirmware: WatchPrefMinFirmware?
         is RgbColorWatchPref -> minFirmware
         is ColorWatchPref -> minFirmware
         is QuicklaunchWatchPref -> null
+        is QuietTimeSlotWatchPref -> minFirmware
     }
+
+/**
+ * Fork (stoandl): the oldest PebbleOS that no longer takes this pref from a phone; null = every release with
+ * the key does. From 4.42 the weekday and weekend Quiet Time keys only mirror schedule slots 0 and 1
+ * (`prv_mirror_legacy_schedule`): a write that doesn't match its slot is reverted, so [WatchPrefItem.value]
+ * sends none to such a watch ([QuietTimeSlotWatchPref] instead). The watch's own writes of them are still
+ * stored.
+ */
+internal val WatchPref<*>.retiredFrom: WatchPrefMinFirmware?
+    get() = QUIET_TIME_SLOTS_FIRMWARE.takeIf { this in QuietTimeSlotWatchPref.retiredLegacy }
+
+/** Fork (stoandl): whether [firmware] still takes this pref from a phone ([retiredFrom]). */
+internal fun WatchPref<*>.isTakenBy(firmware: FirmwareVersion): Boolean =
+    retiredFrom.let { it == null || !it.isMetBy(firmware) }
 
 /**
  * Fork (stoandl): the capability of the firmware that took this pref's key over for something else; null =
@@ -488,6 +684,45 @@ public enum class ScheduleWatchPref(
 
     override fun encodeValue(value: QuietTimeSchedule): String = value.encode()
 }
+
+/**
+ * Fork (stoandl): the five Quiet Time schedules of PebbleOS 4.42 ([QuietTimeSlot]; settings_blob_db
+ * whitelists them from v4.42.0). Upstream has none of them. On such a watch they replace the weekday and
+ * weekend keys ([retiredLegacy], [retiredFrom]); the watch writes slots 0 and 1 when it migrates those.
+ */
+internal enum class QuietTimeSlotWatchPref(
+    override val id: String,
+    override val displayName: String,
+) : WatchPref<QuietTimeSlot> {
+    QuietTimeSlot0("qtSchedule0", "Quiet Time - Schedule 1"),
+    QuietTimeSlot1("qtSchedule1", "Quiet Time - Schedule 2"),
+    QuietTimeSlot2("qtSchedule2", "Quiet Time - Schedule 3"),
+    QuietTimeSlot3("qtSchedule3", "Quiet Time - Schedule 4"),
+    QuietTimeSlot4("qtSchedule4", "Quiet Time - Schedule 5"),
+    ;
+
+    internal val minFirmware: WatchPrefMinFirmware get() = QUIET_TIME_SLOTS_FIRMWARE
+    override val defaultValue: QuietTimeSlot get() = QuietTimeSlot.UNUSED
+    override val isDebugSetting: Boolean get() = false
+    override val type: WatchPrefType get() = WatchPrefType.TypeQuietTimeSlot
+    override fun decodeValue(value: String): QuietTimeSlot = try {
+        QuietTimeSlot.fromJson(value)
+    } catch (e: Exception) {
+        defaultValue
+    }
+    override fun encodeValue(value: QuietTimeSlot): String = value.toJson()
+
+    internal companion object {
+        /** The weekday and weekend keys the slots replaced. */
+        val retiredLegacy: Set<WatchPref<*>> = setOf(
+            BoolWatchPref.QuietTimeWeekdayScheduleEnabled, BoolWatchPref.QuietTimeWeekendScheduleEnabled,
+            ScheduleWatchPref.QuietTimeWeekdaySchedule, ScheduleWatchPref.QuietTimeWeekendSchedule,
+        )
+    }
+}
+
+/** Fork (stoandl): the first PebbleOS with Quiet Time schedule slots (3e961b2da). */
+private val QUIET_TIME_SLOTS_FIRMWARE = WatchPrefMinFirmware(4, 42)
 
 public sealed interface WatchPrefEnum {
     public val code: UByte
@@ -1265,6 +1500,12 @@ internal fun DbWrite.asWatchPrefItem(params: ValueParams): WatchPrefItem? {
 
                 WatchPrefType.TypeColor -> value.asByteArray()[0].toUByte().toPebbleColor()
                     .asTimelineColor().identifier
+
+                WatchPrefType.TypeQuietTimeSlot -> QuietTimeSlot.fromBytes(value)?.toJson() // stoandl
+                    ?: run {
+                        logger.w { "Ignoring watch pref $id from blobdb: ${value.size} bytes, a Quiet Time schedule has ${QuietTimeSlot.SIZE}" }
+                        return null
+                    }
             }
         } catch (e: CancellationException) {
             throw e

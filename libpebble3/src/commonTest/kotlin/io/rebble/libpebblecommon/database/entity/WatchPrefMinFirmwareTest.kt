@@ -109,7 +109,8 @@ class WatchPrefMinFirmwareTest {
             "notifRespectPhoneSilence" to WatchPrefMinFirmware(4, 44),
             "unitsTemperature" to WatchPrefMinFirmware(4, 45),
             "notifDismissalSync" to WatchPrefMinFirmware(4, 46),
-        ) + listOf(
+        ) + listOf("qtSchedule0", "qtSchedule1", "qtSchedule2", "qtSchedule3", "qtSchedule4")
+            .associateWith { WatchPrefMinFirmware(4, 42) } + listOf(
             // PebbleOS main 6f2f323b2: first in the release after v4.47.0 cut from main (see FW_AFTER_4_47)
             "touchEnabled", "touchNavMenuEnabled", "speakerMuted", "dndMuteSpeaker", "speakerVolume",
             "darkMode", "darkModeSchedule", "themeHighlightColor", "legacyAppRenderMode", "notifGroupingRange",

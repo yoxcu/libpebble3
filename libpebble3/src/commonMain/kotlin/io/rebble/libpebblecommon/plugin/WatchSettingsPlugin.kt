@@ -9,6 +9,8 @@ import io.rebble.libpebblecommon.database.entity.NumberWatchPref
 import io.rebble.libpebblecommon.database.entity.QuickLaunchSetting
 import io.rebble.libpebblecommon.database.entity.QuicklaunchWatchPref
 import io.rebble.libpebblecommon.database.entity.QuietTimeSchedule
+import io.rebble.libpebblecommon.database.entity.QuietTimeSlot
+import io.rebble.libpebblecommon.database.entity.QuietTimeSlotWatchPref
 import io.rebble.libpebblecommon.database.entity.RgbColorWatchPref
 import io.rebble.libpebblecommon.database.entity.ScheduleWatchPref
 import io.rebble.libpebblecommon.database.entity.WatchPref
@@ -42,7 +44,8 @@ private enum class SettingKind(val item: String, val shape: String) {
 private fun WatchPref<*>.kind(): SettingKind = when (this) {
     is BoolWatchPref -> SettingKind.Switch
     is NumberWatchPref -> SettingKind.Number
-    is EnumWatchPref, is ColorWatchPref, is RgbColorWatchPref, is ScheduleWatchPref ->
+    is EnumWatchPref, is ColorWatchPref, is RgbColorWatchPref, is ScheduleWatchPref,
+    is QuietTimeSlotWatchPref -> // stoandl
         SettingKind.Text
     is QuicklaunchWatchPref -> SettingKind.App
 }
@@ -169,6 +172,7 @@ internal class WatchSettingsPlugin(
             is RgbColorWatchPref -> text(hex(pref.castParent(preference).valueOrDefault()))
             is ColorWatchPref -> text(pref.castParent(preference).valueOrDefault().displayName)
             is ScheduleWatchPref -> text(pref.castParent(preference).valueOrDefault().encode())
+            is QuietTimeSlotWatchPref -> text(pref.castParent(preference).valueOrDefault().text()) // stoandl
             is QuicklaunchWatchPref -> mapOf(
                 SourceShapeNames.LONG_TEXT to
                     encode(LongTextShape(pref.castParent(preference).valueOrDefault().app()))
@@ -219,6 +223,12 @@ internal class WatchSettingsPlugin(
                 val schedule = QuietTimeSchedule.parse(value.filterNot { it.isWhitespace() })
                     ?: return invalid(pref, value, "a time range like 22:00-07:00")
                 write(pref, schedule, schedule.encode())
+            }
+            // stoandl: the slot's text form; the watch keeps a migrated slot's rule while its days stay.
+            is QuietTimeSlotWatchPref -> {
+                val slot = QuietTimeSlot.parse(value, pref.castParent(preference).valueOrDefault())
+                    ?: return invalid(pref, value, "a schedule like weekdays 22:00-07:00 or Mon,Wed 22:00-07:00, or none")
+                write(pref, slot, slot.text())
             }
             is QuicklaunchWatchPref -> {
                 if (value.isBlank()) {

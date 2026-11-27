@@ -7,6 +7,8 @@ import io.rebble.libpebblecommon.database.entity.EnumWatchPref
 import io.rebble.libpebblecommon.database.entity.NumberWatchPref
 import io.rebble.libpebblecommon.database.entity.QuickLaunchSetting
 import io.rebble.libpebblecommon.database.entity.QuicklaunchWatchPref
+import io.rebble.libpebblecommon.database.entity.QuietTimeSlot
+import io.rebble.libpebblecommon.database.entity.QuietTimeSlotWatchPref
 import io.rebble.libpebblecommon.database.entity.WatchPref
 import io.rebble.libpebblecommon.plugin.ActionDeclaration.Companion.PARAM_INSTANCE_ID
 import kotlinx.coroutines.flow.Flow
@@ -256,6 +258,30 @@ class WatchSettingsPluginTest {
         assertFalse(result.ok)
         assertEquals(PluginErrors.INVALID_ARGS, result.code)
         assertTrue(prefs.written.isEmpty())
+    }
+
+    // stoandl: the Quiet Time schedule slots of PebbleOS 4.42 read and take the text form.
+    @Test
+    fun aQuietTimeScheduleReadsAndTakesItsTextForm() = runTest {
+        val prefs = FakeWatchPrefs()
+        val plugin = WatchSettingsPlugin(prefs)
+        val slot = QuietTimeSlotWatchPref.QuietTimeSlot2
+        assertEquals(
+            mapOf(SourceShapeNames.SHORT_TEXT to "{\"text\":\"none\"}"),
+            plugin.instance(WatchSettingsPlugin.ITEM_TEXT, slot.id)?.shapes(WatchSettingsPlugin.PROPERTY_VALUE),
+        )
+        val result = plugin.invoke(
+            WatchSettingsActions.SET_VALUE,
+            args(PARAM_INSTANCE_ID to slot.id, "value" to "Mon,Wed 22:00-07:00"),
+        )
+        assertTrue(result.ok)
+        assertEquals("Mon,Wed 22:00-07:00", (prefs.written.single().value as QuietTimeSlot).text())
+        val refused = plugin.invoke(
+            WatchSettingsActions.SET_VALUE,
+            args(PARAM_INSTANCE_ID to slot.id, "value" to "Funday 22:00-07:00"),
+        )
+        assertFalse(refused.ok)
+        assertEquals(PluginErrors.INVALID_ARGS, refused.code)
     }
 
     @Test
