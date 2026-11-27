@@ -238,6 +238,11 @@ internal class Locker internal constructor(
         return verdict is PluginNetworkVerdict.Allowed
     }
 
+    override suspend fun configPagePermission(uuid: Uuid, url: String): String? {
+        val title = lockerEntryDao.getEntry(uuid)?.title ?: return null
+        return NetworkGate(permissions, title, uuid).permissionFor(url)
+    }
+
     override suspend fun configPageDomains(uuid: Uuid): List<String>? = permissions.grantedDomains(uuid)
 
     override suspend fun getAppFile(uuid: Uuid, name: String): String? = pbwFor(uuid)?.getTextFile(name)

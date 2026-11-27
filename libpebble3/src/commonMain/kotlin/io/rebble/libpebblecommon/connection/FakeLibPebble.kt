@@ -254,6 +254,8 @@ public class FakeLibPebble : LibPebble {
 
     override suspend fun mayLoadInConfigPage(uuid: Uuid, url: String): Boolean = true
 
+    override suspend fun configPagePermission(uuid: Uuid, url: String): String? = null
+
     override suspend fun configPageDomains(uuid: Uuid): List<String>? = null
 
     override fun restoreSystemAppOrder() {

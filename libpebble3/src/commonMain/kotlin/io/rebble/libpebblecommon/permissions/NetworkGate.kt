@@ -30,7 +30,7 @@ internal class NetworkGate(
             ?: return PluginNetworkVerdict.Denied("'$url' can't be requested")
         val subject = permissions.subjectOf(appUuid)
             ?: return PluginNetworkVerdict.Denied("$name isn't installed")
-        val permission = if (subject.legacy) PluginPermissions.GLOBAL_INTERNET else scoped
+        val permission = permissionOf(subject, scoped)
         val decision = if (prompt) permissions.request(subject, permission, wait) else permissions.check(subject, permission)
         return if (decision == PermissionDecision.Granted) {
             PluginNetworkVerdict.Allowed
@@ -38,5 +38,14 @@ internal class NetworkGate(
             PluginNetworkVerdict.Denied(refusalMessage(name, mapOf(permission to decision)))
         }
     }
+
+    /** stoandl: the permission [check] decides [url] by, or null when it refuses [url] without asking. */
+    suspend fun permissionFor(url: String): String? {
+        val scoped = PluginNetworkPolicy.permissionFor(url) ?: return null
+        return permissionOf(permissions.subjectOf(appUuid) ?: return null, scoped)
+    }
+
+    private fun permissionOf(subject: PermissionSubject, scoped: String) =
+        if (subject.legacy) PluginPermissions.GLOBAL_INTERNET else scoped
 }
 

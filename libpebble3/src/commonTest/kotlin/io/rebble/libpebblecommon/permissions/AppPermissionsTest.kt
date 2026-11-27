@@ -844,6 +844,15 @@ class NetworkGateTest {
     }
 
     @Test
+    fun theRefusalNamesThePermissionTheCheckUsed() = runTest {
+        assertEquals(GLOBAL_INTERNET, gate(legacy = true).permissionFor("https://cdn.example.org:8443/x.js"))
+        assertEquals(internetKey("cdn.example.org"), gate().permissionFor("https://cdn.example.org:8443/x.js"))
+        assertEquals(LOCAL_NETWORK, gate().permissionFor("http://192.168.1.4/"))
+        assertEquals(null, gate().permissionFor("file:///data/libpebble3.db"))
+        assertEquals(null, NetworkGate(permissions(dao, installed = installedAs(null)), "App", APP).permissionFor("https://example.org/"))
+    }
+
+    @Test
     fun checkAndWaitOpensOnceTheUserAllowsTheHost() = runTest {
         val verdict = async { gate().check("https://config.example.com/", wait = true) }
         runCurrent()

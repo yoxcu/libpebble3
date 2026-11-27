@@ -448,6 +448,9 @@ public interface LockerApi {
     public suspend fun appConfigPageUrl(uuid: Uuid): String?
     /** Whether [uuid]'s config page may load [url], checked like the app's own requests. */
     public suspend fun mayLoadInConfigPage(uuid: Uuid, url: String): Boolean
+    /** stoandl: the permission [mayLoadInConfigPage] checks [url] against (`GlobalInternet` for a legacy app), so a
+     *  refusal can name it; null when no permission would allow it. */
+    public suspend fun configPagePermission(uuid: Uuid, url: String): String?
     /** The domains [uuid]'s config page may connect to, each covering its subdomains; null for any. */
     public suspend fun configPageDomains(uuid: Uuid): List<String>?
     /** A text file from an installed app's pbw, or null if the app or file is missing. */
