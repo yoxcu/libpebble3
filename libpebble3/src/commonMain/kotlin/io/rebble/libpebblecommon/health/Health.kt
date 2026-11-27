@@ -74,11 +74,13 @@ internal class Health(
     }
 
     override fun updateHealthSettings(healthSettings: HealthSettings) {
+        libPebbleCoroutineScope.launch { saveHealthSettings(healthSettings) }
+    }
+
+    override suspend fun saveHealthSettings(healthSettings: HealthSettings) {
         logger.d { "updateHealthSettings called: $healthSettings" }
-        libPebbleCoroutineScope.launch {
-            healthSettingsDao.setWatchSettings(healthSettings)
-            logger.d { "Health settings saved to database - will sync to watch via BlobDB" }
-        }
+        healthSettingsDao.setWatchSettings(healthSettings)
+        logger.d { "Health settings saved to database - will sync to watch via BlobDB" }
     }
 
     override suspend fun updateImperialUnits(imperialUnits: Boolean) {

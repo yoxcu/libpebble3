@@ -161,6 +161,9 @@ public data class OtherPebbleApp internal constructor(
 public interface HealthApi {
     public val healthSettings: Flow<HealthSettings>
     public fun updateHealthSettings(healthSettings: HealthSettings)
+    /** stoandl: [updateHealthSettings] that returns once every record is stored, so a caller reading
+     *  [healthSettings] next sees the new values (the derived age and heart rate zones too). */
+    public suspend fun saveHealthSettings(healthSettings: HealthSettings)
     public suspend fun updateImperialUnits(imperialUnits: Boolean)
     public suspend fun getHealthDebugStats(): HealthDebugStats
     public fun requestHealthData(fullSync: Boolean = false)
