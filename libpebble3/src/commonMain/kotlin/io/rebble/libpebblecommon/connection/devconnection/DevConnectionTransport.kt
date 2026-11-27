@@ -33,12 +33,15 @@ public abstract class DevConnectionTransport internal constructor(
      * @param inboundPKJSLogs Flow of PKJS logs from the device
      * @param inboundDeviceMessages Flow of messages received from the device, or null if the device disconnected
      * @param outboundDeviceMessages Collector for messages to send to the device
+     * @param onStarted Called once the transport is up (the LAN server listens); a start that fails throws
+     * instead (stoandl)
      */
     internal abstract suspend fun start(
         identifier: PebbleIdentifier,
         inboundPKJSLogs: Flow<String>,
         inboundDeviceMessages: Flow<ByteArray>,
-        outboundDeviceMessages: suspend (ByteArray) -> Unit
+        outboundDeviceMessages: suspend (ByteArray) -> Unit,
+        onStarted: () -> Unit,
     )
     internal abstract suspend fun stop()
 

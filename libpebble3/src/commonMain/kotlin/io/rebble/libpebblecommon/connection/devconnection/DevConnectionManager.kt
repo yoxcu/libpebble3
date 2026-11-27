@@ -8,6 +8,7 @@ import io.rebble.libpebblecommon.connection.endpointmanager.CompanionAppLifecycl
 import io.rebble.libpebblecommon.di.ConnectionCoroutineScope
 import io.rebble.libpebblecommon.plugin.PluginLogs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,12 +57,19 @@ internal class DevConnectionManager internal constructor(
         start(forceLan)
     }
 
+    /**
+     * stoandl: returns once the transport is up or has failed; a failure has set [devConnectionError] by
+     * then. The LAN server's bind used to come after the return, so a caller read a port that was taken as
+     * listening ([devConnectionActive] is true from the launch on, and catches up with its end later).
+     */
     override suspend fun startDevConnection(forceLan: Boolean) {
         resumer.active.update { it + (identifier to forceLan) }
-        start(forceLan)
+        start(forceLan).await()
     }
 
-    private fun start(forceLan: Boolean) {
+    /** Launches the transport; the result completes once it is up, has failed or was cancelled. */
+    private fun start(forceLan: Boolean): CompletableDeferred<Unit> {
+        val started = CompletableDeferred<Unit>()
         // Must never complete: onCompletion below stops the transport, so a finite flow would
         // tear the server down as soon as it emitted.
         val transport = if (forceLan) MutableStateFlow(lanServer) else transport
@@ -80,17 +88,23 @@ internal class DevConnectionManager internal constructor(
                     // Assign before start(): start() suspends until cancelled, so the finally
                     // below would otherwise always see `last` as null.
                     last = it
-                    it.start(identifier, inboundPKJSLogs, protocolHandler.rawInboundMessages) { message ->
-                        protocolHandler.send(
-                            message
-                        )
-                    }
+                    it.start(
+                        identifier,
+                        inboundPKJSLogs,
+                        protocolHandler.rawInboundMessages,
+                        { message -> protocolHandler.send(message) },
+                        onStarted = { started.complete(Unit) },
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 logger.e(e) { "Dev connection failed" }
                 _devConnectionError.value = e.message ?: e::class.simpleName
+                // stoandl: a failed connection is not resumed on the next link. Left in the resumer, the
+                // server would come back on its own at a reconnect after the caller was told it failed
+                // (an unauthenticated LAN listener nobody started).
+                resumer.active.update { it - identifier }
             } finally {
                 // The LAN server is a process-wide singleton; coroutine cancellation alone won't
                 // release its socket, so stop() explicitly to free port 9000.
@@ -99,8 +113,10 @@ internal class DevConnectionManager internal constructor(
         }.apply {
             invokeOnCompletion {
                 job.value = null
+                started.complete(Unit)
             }
         }
+        return started
     }
 
     override suspend fun stopDevConnection() {

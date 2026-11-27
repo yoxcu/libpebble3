@@ -26,11 +26,14 @@ import io.rebble.libpebblecommon.structmapper.SFixedString
 import io.rebble.libpebblecommon.structmapper.SUByte
 import io.rebble.libpebblecommon.structmapper.SUInt
 import io.rebble.libpebblecommon.structmapper.StructMappable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -62,7 +65,8 @@ public class DevConnectionServer internal constructor(
         identifier: PebbleIdentifier,
         inboundPKJSLogs: Flow<String>,
         inboundDeviceMessages: Flow<ByteArray>,
-        outboundDeviceMessages: suspend (ByteArray) -> Unit
+        outboundDeviceMessages: suspend (ByteArray) -> Unit,
+        onStarted: () -> Unit,
     ) {
         server?.stopSuspend()
         logger.i { "Starting server for $identifier on port $PORT" }
@@ -159,8 +163,18 @@ public class DevConnectionServer internal constructor(
             callGroupSize = 2
         }
         server = newServer
-        newServer.start()
+        try {
+            newServer.start()
+        } catch (e: CancellationException) {
+            // stoandl: CIO reports a failed bind (port 9000 taken) as its server job's cancellation, with the
+            // BindException at the end of the cause chain. Thrown as it is, it ended only this collectLatest
+            // round: the dev connection read active, with nothing listening and no error.
+            currentCoroutineContext().ensureActive()
+            throw generateSequence<Throwable>(e) { it.cause }.firstOrNull { it !is CancellationException }
+                ?: IllegalStateException("The developer connection server did not start", e)
+        }
         logger.i { "Dev connection server listening on port $PORT" }
+        onStarted()
         awaitCancellation()
     }
 

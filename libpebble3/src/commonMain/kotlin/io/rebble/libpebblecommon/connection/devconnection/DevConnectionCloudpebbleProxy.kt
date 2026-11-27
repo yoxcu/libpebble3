@@ -52,7 +52,8 @@ internal class DevConnectionCloudpebbleProxy(
         identifier: PebbleIdentifier,
         inboundPKJSLogs: Flow<String>,
         inboundDeviceMessages: Flow<ByteArray>,
-        outboundDeviceMessages: suspend (ByteArray) -> Unit
+        outboundDeviceMessages: suspend (ByteArray) -> Unit,
+        onStarted: () -> Unit,
     ) {
         reconnectDelay = INITIAL_RECONNECT_DELAY
         job = scope.launch {
@@ -71,6 +72,8 @@ internal class DevConnectionCloudpebbleProxy(
                 reconnectDelay = (reconnectDelay * 2).coerceAtMost(MAX_RECONNECT_DELAY)
             }
         }
+        // stoandl: nothing to bind; the proxy keeps reconnecting on its own.
+        onStarted()
     }
 
     private suspend fun runSession(
