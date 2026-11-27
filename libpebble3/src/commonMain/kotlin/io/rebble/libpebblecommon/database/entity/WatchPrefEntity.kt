@@ -83,6 +83,10 @@ internal data class WatchPrefItem(
             logger.d { "Not sending watch pref $id: needs PebbleOS $minFirmware, watch runs ${params.firmwareVersion.stringVersion}" }
             return null
         }
+        if (!type.isReadBy(params.capabilities)) { // stoandl
+            logger.d { "Not sending watch pref $id: a watch with ${type.retiredBy} reads the key as something else" }
+            return null
+        }
         logger.v { "trying to insert watch pref to watch blobdb: $id / $value" }
         val bytes = try {
             when (type.type) {
@@ -336,6 +340,19 @@ internal val WatchPref<*>.minFirmware: WatchPrefMinFirmware?
         is ColorWatchPref -> minFirmware
         is QuicklaunchWatchPref -> null
     }
+
+/**
+ * Fork (stoandl): the capability of the firmware that took this pref's key over for something else; null =
+ * none. A watch that reports it is neither sent the pref ([WatchPrefItem.value]) nor read from
+ * ([asWatchPrefItem]): there the key means something else (`language` holds the active pack's slot, set
+ * through LanguagePackInstaller, the same capability LanguagePackInstaller.init reads).
+ */
+internal val WatchPref<*>.retiredBy: ProtocolCapsFlag?
+    get() = (this as? EnumWatchPref)?.retiredBy
+
+/** Fork (stoandl): whether a watch with [capabilities] still reads this pref's key as this pref. */
+internal fun WatchPref<*>.isReadBy(capabilities: Set<ProtocolCapsFlag>): Boolean =
+    retiredBy.let { it == null || it !in capabilities }
 
 public enum class BoolWatchPref(
     override val id: String,
@@ -678,6 +695,15 @@ internal enum class TimelinePeekFaceMode(override val code: UByte, override val 
     SquishUp(1u, "Squish Up"),
 }
 
+// stoandl: upstream b117d9a4 dropped this pref with multi-pack firmware; one-pack firmware (4.28 until
+// SupportsMultipleLanguagePacks) still reads it, and nothing else switches such a watch back to English.
+// Codes MUST match the ShellLanguage enum in pebble-firmware:fw/shell/prefs.h. "Custom" (0) means
+// the watch uses whatever language pack was uploaded via PutBytes (see LanguagePackInstaller).
+internal enum class WatchLanguage(override val code: UByte, override val displayName: String) : WatchPrefEnum {
+    Custom(0u, "Custom (Language Pack)"),
+    English(1u, "English"),
+}
+
 internal enum class ActivityInsightsStyle(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Standard(0u, "Standard"),
     Playful(1u, "Playful"),
@@ -690,6 +716,7 @@ public enum class EnumWatchPref(
     public val options: List<WatchPrefEnum>,
     override val isDebugSetting: Boolean = false,
     internal val minFirmware: WatchPrefMinFirmware? = null,
+    internal val retiredBy: ProtocolCapsFlag? = null, // stoandl: see WatchPref.retiredBy
 ) : WatchPref<WatchPrefEnum> {
     SystemTextSize(
         "systemTextSize",
@@ -887,6 +914,15 @@ public enum class EnumWatchPref(
         defaultValue = ActivityInsightsStyle.Standard,
         options = ActivityInsightsStyle.entries,
         minFirmware = FW_AFTER_4_47,
+    ),
+    // stoandl: see WatchLanguage.
+    Language(
+        id = "language",
+        displayName = "Language",
+        defaultValue = WatchLanguage.Custom,
+        options = WatchLanguage.entries,
+        minFirmware = WatchPrefMinFirmware(4, 28),
+        retiredBy = ProtocolCapsFlag.SupportsMultipleLanguagePacks,
     ),
     ;
 
@@ -1117,7 +1153,9 @@ public enum class ColorWatchPref(
 - heartRatePreferences (see HealthSettingsEntry)
 - spo2Preferences / bloodOxygenPreferences / bloodOxygenActivityPreferences (health toggles - belong with HealthSettingsEntry, not here)
 - workerId (need UI to figure out which apps are eligible)
-- language / langEnglish (holds a per-watch pack slot; set through LanguagePackInstaller instead)
+- langEnglish (legacy bool, superseded by the `language` enum)
+- language on SupportsMultipleLanguagePacks firmware (holds a per-watch pack slot; set through
+  LanguagePackInstaller instead). stoandl: synced only below it, see WatchLanguage.
 - textStyle (legacy content size; firmware no longer reads it - superseded by systemTextSize/notifTextSize)
  */
 
@@ -1139,6 +1177,10 @@ internal fun DbWrite.asWatchPrefItem(params: ValueParams): WatchPrefItem? {
         val type = WatchPref.from(id)
         if (type == null) {
             logger.d("Unknown watch pref type from blobdb: $id")
+            return null
+        }
+        if (!type.isReadBy(params.capabilities)) { // stoandl
+            logger.d { "Ignoring watch pref $id from blobdb: a watch with ${type.retiredBy} means something else by it" }
             return null
         }
         val strValue = try {

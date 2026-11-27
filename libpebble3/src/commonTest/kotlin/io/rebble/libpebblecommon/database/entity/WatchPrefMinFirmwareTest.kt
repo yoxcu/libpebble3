@@ -95,6 +95,7 @@ class WatchPrefMinFirmwareTest {
         val expected = mapOf(
             "lightPreset" to WatchPrefMinFirmware(4, 22),
             "lightDynamicMode" to WatchPrefMinFirmware(4, 22),
+            "language" to WatchPrefMinFirmware(4, 28),
             "musicShowAlbumArt" to WatchPrefMinFirmware(4, 34),
             "dndAutoDismiss" to WatchPrefMinFirmware(4, 37),
             "unitsWind" to WatchPrefMinFirmware(4, 37),
