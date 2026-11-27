@@ -3,6 +3,7 @@ package io.rebble.libpebblecommon.js
 import com.russhwolf.settings.MapSettings
 import com.sun.net.httpserver.HttpServer
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.websocket.WebSockets
@@ -132,7 +133,12 @@ class GraalJsRunnerTest {
         tempDir.toFile().deleteRecursively()
     }
 
-    private fun runner(appJs: String, legacy: Boolean = true, scope: CoroutineScope = this.scope): GraalJsRunner {
+    private fun runner(
+        appJs: String,
+        legacy: Boolean = true,
+        scope: CoroutineScope = this.scope,
+        httpClient: HttpClient = this.httpClient,
+    ): GraalJsRunner {
         val uuid = Uuid.random()
         val permissions = testPermissions(watchConfig, legacy)
         val jsFile = tempDir.resolve("$uuid.js").apply { writeText(appJs) }
@@ -615,6 +621,31 @@ class GraalJsRunnerTest {
         runner.start()
         assertEquals("error,close 1006 false", runner.awaitJs("globalThis.outcome"))
         assertFalse(dialled.get(), "a refused socket was dialled")
+    }
+
+    @Test
+    fun aRedirectedWebSocketHandshakeFails() = runBlocking<Unit> {
+        // As in a browser: only the URL the permission check saw is dialled, never where its answer points.
+        HttpClient(CIO) { install(WebSockets) }.use { cio ->
+            Server { Triple(200, emptyMap(), "") }.use { elsewhere ->
+                Server { Triple(302, mapOf("Location" to "${elsewhere.base.replace("http:", "ws:")}/socket"), "") }.use { origin ->
+                    val runner = runner(
+                        """
+                        var events = [];
+                        var ws = new WebSocket('${origin.base.replace("http:", "ws:")}/socket');
+                        ws.onopen = function() { events.push('open'); };
+                        ws.onerror = function() { events.push('error'); };
+                        ws.onclose = function(e) { events.push('close ' + e.code + ' ' + e.wasClean); globalThis.outcome = events.join(); };
+                        """.trimIndent(),
+                        httpClient = cio,
+                    )
+                    runner.start()
+                    assertEquals("error,close 1006 false", runner.awaitJs("globalThis.outcome"))
+                    assertEquals(listOf("GET /socket"), origin.requests.toList())
+                    assertEquals(emptyList(), elsewhere.requests.toList(), "the redirect was followed")
+                }
+            }
+        }
     }
 
     /** A loopback server answering every path with [handle]'s (status, headers, body), recording each request. */

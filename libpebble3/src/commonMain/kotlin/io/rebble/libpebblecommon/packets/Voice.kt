@@ -27,6 +27,8 @@ internal sealed class OutgoingVoicePacket(command: VoiceCommand) :
 internal enum class VoiceCommand(val value: UByte) {
     SessionSetup(0x01u),
     DictationResult(0x02u),
+    /** stoandl: the phone switched to another dictation service (fw 4.47+, see [ServiceRetryMessage]). */
+    ServiceRetry(0x04u),
 }
 
 internal class Word internal constructor(confidence: UByte = 0u, data: String = "") : StructMappable() {
@@ -118,8 +120,11 @@ internal enum class Result(val value: UByte) {
     FailInvalidMessage(0x6u),
 }
 
-internal class SessionSetupResult(sessionType: SessionType, result: Result) : OutgoingVoicePacket(VoiceCommand.SessionSetup) {
-    val sessionType: SUByte = SUByte(m, sessionType.value)
+/** [sessionType] is the raw byte, so a type this library doesn't know can be refused with its own value. */
+internal class SessionSetupResult(sessionType: UByte, result: Result) : OutgoingVoicePacket(VoiceCommand.SessionSetup) {
+    constructor(sessionType: SessionType, result: Result) : this(sessionType.value, result)
+
+    val sessionType: SUByte = SUByte(m, sessionType)
     val result: SUByte = SUByte(m, result.value)
 }
 
@@ -138,6 +143,17 @@ internal class DictationResult(sessionId: UShort, result: Result, attributes: Li
     val result: SUByte = SUByte(m, result.value)
     val attributeCount: SUByte = SUByte(m, attributes.size.toUByte())
     val attributes: SFixedList<StructMappable> = SFixedList(m, attributes.size, attributes) { VoiceAttribute() }
+}
+
+/**
+ * stoandl: the phone retries a dictation with another service. The watch restarts its result timeout
+ * and says so on screen; it ignores the message unless the session's setup flags carried
+ * `service_retry_support` (bit 1, firmware 4.47+) and it is waiting for the result.
+ */
+internal class ServiceRetryMessage(sessionId: UShort, service: UByte) : OutgoingVoicePacket(VoiceCommand.ServiceRetry) {
+    val sessionId: SUShort = SUShort(m, sessionId, endianness = Endian.Little)
+    /** 0: a network service, 1: a model on the phone. */
+    val service: SUByte = SUByte(m, service)
 }
 
 internal fun voicePacketsRegister() {

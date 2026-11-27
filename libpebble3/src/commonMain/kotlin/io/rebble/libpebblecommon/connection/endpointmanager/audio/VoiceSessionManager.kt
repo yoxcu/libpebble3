@@ -10,6 +10,7 @@ import io.rebble.libpebblecommon.packets.AudioStreamSetupResult
 import io.rebble.libpebblecommon.packets.DictationResult
 import io.rebble.libpebblecommon.packets.Result
 import io.rebble.libpebblecommon.packets.Sentence
+import io.rebble.libpebblecommon.packets.ServiceRetryMessage
 import io.rebble.libpebblecommon.packets.SessionSetupResult
 import io.rebble.libpebblecommon.packets.SessionType
 import io.rebble.libpebblecommon.packets.VoiceAttribute
@@ -20,6 +21,7 @@ import io.rebble.libpebblecommon.plugin.PluginPermissions
 import io.rebble.libpebblecommon.services.AudioStreamService
 import io.rebble.libpebblecommon.services.VoiceService
 import io.rebble.libpebblecommon.voice.AudioFrameDecoder
+import io.rebble.libpebblecommon.voice.DictationServiceRetry
 import io.rebble.libpebblecommon.voice.TranscriptionProvider
 import io.rebble.libpebblecommon.voice.TranscriptionResult
 import io.rebble.libpebblecommon.voice.TranscriptionWord
@@ -40,8 +42,23 @@ import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
+
+/**
+ * stoandl: what [TranscriptionProvider.transcribe] runs with for [request]: a [DictationServiceRetry]
+ * sending [ServiceRetryMessage] when the watch accepts one for this dictation, else nothing.
+ */
+internal fun dictationServiceRetry(request: VoiceService.SessionSetupRequest, voiceService: VoiceService): CoroutineContext =
+    if (request.serviceRetry && request.sessionType == SessionType.Dictation) {
+        DictationServiceRetry { offline ->
+            voiceService.send(ServiceRetryMessage(request.sessionId.toUShort(), if (offline) 1u else 0u))
+        }
+    } else {
+        EmptyCoroutineContext
+    }
 
 internal class VoiceSessionManager(
     private val voiceService: VoiceService,
@@ -249,11 +266,13 @@ internal class VoiceSessionManager(
                 _currentSession.value = CurrentSession(setupRequest, resultCompletable)
                 logger.i { "Voice session initialized with ID: ${setupRequest.sessionId}" }
                 val result = try {
-                    transcriptionProvider.transcribe(
-                        setupRequest.encoderInfo,
-                        audioFrameFlow,
-                        isNotificationReply = setupRequest.appUuid == Uuid.NIL || setupRequest.appUuid == SystemAppIDs.NOTIFICATIONS_APP_UUID
-                    )
+                    withContext(dictationServiceRetry(setupRequest, voiceService)) {
+                        transcriptionProvider.transcribe(
+                            setupRequest.encoderInfo,
+                            audioFrameFlow,
+                            isNotificationReply = setupRequest.appUuid == Uuid.NIL || setupRequest.appUuid == SystemAppIDs.NOTIFICATIONS_APP_UUID
+                        )
+                    }
                 } catch (e: CancellationException) {
                     logger.d { "Voice session cancelled" }
                     throw e

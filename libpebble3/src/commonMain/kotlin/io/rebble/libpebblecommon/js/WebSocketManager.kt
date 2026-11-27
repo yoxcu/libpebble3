@@ -51,6 +51,10 @@ internal class WebSocketManager(
     private var lastInstance = 0
     private val instances = mutableMapOf<Int, Instance>()
     private val logger = Logger.withTag("WebSocketManager")
+    // stoandl: a redirected handshake fails, as in a browser: only the checked URL is ever dialled.
+    // The shared client follows redirects for everyone else, so this manager keeps its own view of it.
+    private val noRedirectClientLazy = lazy { client.config { followRedirects = false } }
+    private val noRedirectClient by noRedirectClientLazy
 
     override val name: String = "_WebSocketManager"
     override val methods: List<String> = listOf("createInstance", "send", "close")
@@ -93,6 +97,7 @@ internal class WebSocketManager(
     override fun close() {
         val all = synchronized(lock) { instances.values.toList().also { instances.clear() } }
         all.forEach { it.cancel() }
+        if (noRedirectClientLazy.isInitialized()) noRedirectClient.close()
     }
 
     private fun handshakeHeaders(json: String): Map<String, String> =
@@ -127,7 +132,7 @@ internal class WebSocketManager(
                     fail()
                     return
                 }
-                val ws = client.webSocketSession(url) {
+                val ws = noRedirectClient.webSocketSession(url) {
                     extraHeaders.forEach { (name, value) -> header(name, value) }
                     if (protocols.isNotEmpty()) header(HttpHeaders.SecWebSocketProtocol, protocols)
                 }
