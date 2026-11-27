@@ -78,4 +78,20 @@ class Spo2PreferencesValueTest {
         assertContentEquals(ubyteArrayOf(1u, 0u, 1u), v.asBytes(fw(4, 42, 0)))
         assertEquals(false, Spo2PreferencesValue.from(settings(true, HRMonitoringInterval.TenMin), null).activityTrackingEnabled)
     }
+
+    @Test
+    fun `a save that leaves SpO2 alone writes nothing`() {
+        // A stored record: an unrelated profile save keeps it (and its timestamp), so a wrist change
+        // that hasn't synced yet isn't overwritten.
+        val stored = Spo2PreferencesValue(enabled = false, measurementInterval = HRMonitoringInterval.ThirtyMin,
+            activityTrackingEnabled = true)
+        assertNull(Spo2PreferencesValue.toWrite(settings(false, HRMonitoringInterval.ThirtyMin), stored))
+        // No record: the defaults aren't written.
+        assertNull(Spo2PreferencesValue.toWrite(settings(false, HRMonitoringInterval.TenMin), null))
+        // A change is, with the watch's during-activities toggle kept.
+        assertEquals(stored.copy(enabled = true),
+            Spo2PreferencesValue.toWrite(settings(true, HRMonitoringInterval.ThirtyMin), stored))
+        assertEquals(Spo2PreferencesValue(enabled = true),
+            Spo2PreferencesValue.toWrite(settings(true, HRMonitoringInterval.TenMin), null))
+    }
 }

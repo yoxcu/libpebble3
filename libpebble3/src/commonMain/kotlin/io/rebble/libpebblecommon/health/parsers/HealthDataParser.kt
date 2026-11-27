@@ -18,7 +18,8 @@ private val logger = Logger.withTag("HealthDataParser")
  * - Firmware 4.0 (version 7) - adds heart rate data
  * - Firmware 4.1 (version 12) - adds heart rate weight
  * - Firmware 4.3 (version 13) - adds heart rate zone
- * - Firmware 4.38 (version 14) - adds SpO2 percent and quality (stoandl)
+ * - Firmware 4.38.0-4.38.1, 4.39.0+ (version 14) - adds SpO2 percent and quality (stoandl;
+ *   4.38.2 went back to version 13)
  *
  * @param payload Raw byte array from the watch
  * @param itemSize Size of each data item in bytes

@@ -19,7 +19,7 @@ public data class HealthDataEntity internal constructor(
     val heartRate: Int = 0,
     val heartRateZone: Int = 0,
     val heartRateWeight: Int = 0,
-    // stoandl: the v14 minute record's SpO2 (PebbleOS 4.38.0, Time 2 only); 0 = no reading.
+    // stoandl: the v14 minute record's SpO2 (PebbleOS 4.38.0–4.38.1 and 4.39.0+, Time 2 only); 0 = no reading.
     @ColumnInfo(defaultValue = "0")
     val spo2Percent: Int = 0,
     @ColumnInfo(defaultValue = "0")

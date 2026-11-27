@@ -235,12 +235,11 @@ internal suspend fun HealthSettingsEntryDao.setWatchSettings(healthSettings: Hea
             timestamp = now,
         )
     )
-    // stoandl: SpO2 next to the heart rate entries. Without a stored record, the defaults are not
-    // written: the watch's own choice (made on the wrist, not synced yet) wins over a profile save
-    // that never touched SpO2.
-    val previousSpo2 = Spo2PreferencesValue.fromString(getEntry(KEY_SPO2_PREFERENCES)?.value)
-    val spo2 = Spo2PreferencesValue.from(healthSettings, previousSpo2)
-    if (previousSpo2 != null || spo2 != Spo2PreferencesValue()) {
+    // stoandl: SpO2 next to the heart rate entries, written only when the save changes it.
+    Spo2PreferencesValue.toWrite(
+        healthSettings,
+        previous = Spo2PreferencesValue.fromString(getEntry(KEY_SPO2_PREFERENCES)?.value),
+    )?.let { spo2 ->
         insertOrReplace(
             HealthSettingsEntry(
                 id = KEY_SPO2_PREFERENCES,
@@ -449,6 +448,15 @@ internal data class Spo2PreferencesValue(
                 unknownMeasurementInterval = previous?.unknownMeasurementInterval
                     ?.takeIf { settings.spo2MeasurementInterval == previous.measurementInterval },
             )
+
+        /**
+         * The value a save of [settings] stores, or null when it leaves SpO2 as stored ([previous],
+         * the defaults without a record). A fresh timestamp makes the record dirty and newer than a
+         * choice made on the wrist that hasn't synced yet, so a profile save that never touched SpO2
+         * would push the stale value back over it (the watch's write then answers `DataStale`).
+         */
+        fun toWrite(settings: HealthSettings, previous: Spo2PreferencesValue?): Spo2PreferencesValue? =
+            from(settings, previous).takeIf { it != (previous ?: Spo2PreferencesValue()) }
 
         /** The wire form, or null when [supportsSpo2Preferences] says the firmware has another layout. */
         fun Spo2PreferencesValue.asBytes(firmwareVersion: FirmwareVersion): UByteArray? {
