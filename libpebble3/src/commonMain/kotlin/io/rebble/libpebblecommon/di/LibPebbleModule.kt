@@ -491,7 +491,7 @@ internal fun initKoin(
                 singleOf(::MissedCallSyncer)
                 singleOf(::PhoneStatePlugin)
                 singleOf(::CalendarPlugin)
-                singleOf(::WatchSettingsPlugin)
+                single { WatchSettingsPlugin(get<WatchPrefs>(), get<Watches>()) } // stoandl: the firmware gate
                 singleOf(::WatchStatePlugin)
                 singleOf(::FindMyPhonePlugin)
                 single<Set<NativePlugin>> {

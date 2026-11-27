@@ -9,11 +9,14 @@ import io.rebble.libpebblecommon.database.entity.QuickLaunchSetting
 import io.rebble.libpebblecommon.database.entity.QuicklaunchWatchPref
 import io.rebble.libpebblecommon.database.entity.QuietTimeSlot
 import io.rebble.libpebblecommon.database.entity.QuietTimeSlotWatchPref
+import io.rebble.libpebblecommon.database.entity.ScheduleWatchPref
 import io.rebble.libpebblecommon.database.entity.WatchPref
 import io.rebble.libpebblecommon.plugin.ActionDeclaration.Companion.PARAM_INSTANCE_ID
+import io.rebble.libpebblecommon.services.FirmwareVersion
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -22,6 +25,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
 private class FakeWatchPrefs : WatchPrefs {
@@ -36,6 +40,16 @@ private class FakeWatchPrefs : WatchPrefs {
         state.value = state.value.map { if (it.pref == watchPref.pref) watchPref else it }
     }
 }
+
+/** No watch known: every setting is offered and taken. */
+private val NO_WATCH = flowOf<FirmwareVersion?>(null)
+
+private fun firmware(major: Int, minor: Int) = flowOf<FirmwareVersion?>(
+    FirmwareVersion(
+        stringVersion = "v$major.$minor.0", timestamp = Instant.DISTANT_PAST, major = major, minor = minor,
+        patch = 0, suffix = null, gitHash = "", isRecovery = false, isDualSlot = false, isSlot0 = false,
+    )
+)
 
 private fun args(vararg pairs: Pair<String, String>): JsonObject = Json.decodeFromString(
     JsonObject.serializer(),
@@ -57,7 +71,7 @@ class WatchSettingsPluginTest {
 
     @Test
     fun everySettingIsAnInstance_namedAsTheSettingsScreenNamesIt() = runTest {
-        val plugin = WatchSettingsPlugin(FakeWatchPrefs())
+        val plugin = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH)
         val clock = plugin.instance(WatchSettingsPlugin.ITEM_SWITCH, BoolWatchPref.Clock24h.id)
         assertEquals(
             "{\"text\":\"${BoolWatchPref.Clock24h.displayName}\"}",
@@ -67,7 +81,7 @@ class WatchSettingsPluginTest {
 
     @Test
     fun eachKindOfSettingIsItsOwnThing() = runTest {
-        val plugin = WatchSettingsPlugin(FakeWatchPrefs())
+        val plugin = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH)
         // A switch is only ever in the switches, so a subscriber knows what it is drawing.
         assertNull(plugin.instance(WatchSettingsPlugin.ITEM_NUMBER, BoolWatchPref.Clock24h.id))
         assertNull(plugin.instance(WatchSettingsPlugin.ITEM_TEXT, BoolWatchPref.Clock24h.id))
@@ -78,7 +92,7 @@ class WatchSettingsPluginTest {
 
     @Test
     fun debugSettingsAreLeftOut() = runTest {
-        val plugin = WatchSettingsPlugin(FakeWatchPrefs())
+        val plugin = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH)
         val debug = WatchPref.enumeratePrefs().first { it.isDebugSetting }
         assertNull(plugin.instance(WatchSettingsPlugin.ITEM_NUMBER, debug.id))
         assertNull(plugin.instance(WatchSettingsPlugin.ITEM_SWITCH, debug.id))
@@ -86,7 +100,7 @@ class WatchSettingsPluginTest {
 
     @Test
     fun aSwitchReadsAsACheckboxAndNothingElse() = runTest {
-        val plugin = WatchSettingsPlugin(FakeWatchPrefs())
+        val plugin = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH)
         // Defaults to on, and nothing has been set, so the default is what it reads as.
         val backlight =
             plugin.instance(WatchSettingsPlugin.ITEM_SWITCH, BoolWatchPref.Backlight.id)
@@ -98,7 +112,7 @@ class WatchSettingsPluginTest {
 
     @Test
     fun aNumberCarriesTheRangeTheSettingsScreenEnforces() = runTest {
-        val plugin = WatchSettingsPlugin(FakeWatchPrefs())
+        val plugin = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH)
         val timeout = plugin.instance(
             WatchSettingsPlugin.ITEM_NUMBER,
             NumberWatchPref.BacklightTimeoutMs.id,
@@ -114,7 +128,7 @@ class WatchSettingsPluginTest {
 
     @Test
     fun aChoiceReadsAsTheNameOfTheChosenOption() = runTest {
-        val plugin = WatchSettingsPlugin(FakeWatchPrefs())
+        val plugin = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH)
         val textSize = plugin.instance(WatchSettingsPlugin.ITEM_TEXT, EnumWatchPref.SystemTextSize.id)
         assertEquals(
             mapOf(
@@ -127,7 +141,7 @@ class WatchSettingsPluginTest {
 
     @Test
     fun aQuickLaunchButtonReadsAsTheAppItOpens() = runTest {
-        val plugin = WatchSettingsPlugin(FakeWatchPrefs())
+        val plugin = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH)
         val assigned = QuicklaunchWatchPref.QlSingleClickUp
         assertEquals(
             mapOf(SourceShapeNames.LONG_TEXT to "{\"text\":\"${assigned.defaultValue.uuid}\"}"),
@@ -145,7 +159,7 @@ class WatchSettingsPluginTest {
     @Test
     fun setOnWritesTheSwitch() = runTest {
         val prefs = FakeWatchPrefs()
-        val plugin = WatchSettingsPlugin(prefs)
+        val plugin = WatchSettingsPlugin(prefs, NO_WATCH)
         val result = plugin.invoke(
             WatchSettingsActions.SET_ON,
             args(PARAM_INSTANCE_ID to BoolWatchPref.Clock24h.id, "on" to "true"),
@@ -163,7 +177,7 @@ class WatchSettingsPluginTest {
     @Test
     fun setValuePutsAnAppOnAQuickLaunchButton() = runTest {
         val prefs = FakeWatchPrefs()
-        val plugin = WatchSettingsPlugin(prefs)
+        val plugin = WatchSettingsPlugin(prefs, NO_WATCH)
         val pref = QuicklaunchWatchPref.QlSingleClickDown
         val app = "8b1c6b0e-7d6a-4cf2-a9b2-2c3f8b1c6b0e"
         assertTrue(
@@ -183,7 +197,7 @@ class WatchSettingsPluginTest {
     @Test
     fun setValueWithNothingClearsAQuickLaunchButton() = runTest {
         val prefs = FakeWatchPrefs()
-        val plugin = WatchSettingsPlugin(prefs)
+        val plugin = WatchSettingsPlugin(prefs, NO_WATCH)
         val pref = QuicklaunchWatchPref.QlSingleClickUp
         assertTrue(
             plugin.invoke(
@@ -202,7 +216,7 @@ class WatchSettingsPluginTest {
     @Test
     fun setValueRefusesSomethingThatIsNotAnApp() = runTest {
         val prefs = FakeWatchPrefs()
-        val result = WatchSettingsPlugin(prefs).invoke(
+        val result = WatchSettingsPlugin(prefs, NO_WATCH).invoke(
             WatchSettingsActions.SET_VALUE,
             args(PARAM_INSTANCE_ID to QuicklaunchWatchPref.QlSingleClickUp.id, "value" to "health"),
         )
@@ -214,7 +228,7 @@ class WatchSettingsPluginTest {
     @Test
     fun setOnRefusesASettingThatIsNotASwitch() = runTest {
         val prefs = FakeWatchPrefs()
-        val result = WatchSettingsPlugin(prefs).invoke(
+        val result = WatchSettingsPlugin(prefs, NO_WATCH).invoke(
             WatchSettingsActions.SET_ON,
             args(PARAM_INSTANCE_ID to EnumWatchPref.SystemTextSize.id, "on" to "true"),
         )
@@ -226,7 +240,7 @@ class WatchSettingsPluginTest {
     @Test
     fun setValueTakesAChoiceByTheNameItIsShownUnder() = runTest {
         val prefs = FakeWatchPrefs()
-        val plugin = WatchSettingsPlugin(prefs)
+        val plugin = WatchSettingsPlugin(prefs, NO_WATCH)
         val option = EnumWatchPref.SystemTextSize.options.last()
         val result = plugin.invoke(
             WatchSettingsActions.SET_VALUE,
@@ -239,7 +253,7 @@ class WatchSettingsPluginTest {
     @Test
     fun setValueTakesANumberWithOrWithoutItsUnit() = runTest {
         val prefs = FakeWatchPrefs()
-        val plugin = WatchSettingsPlugin(prefs)
+        val plugin = WatchSettingsPlugin(prefs, NO_WATCH)
         val result = plugin.invoke(
             WatchSettingsActions.SET_VALUE,
             args(PARAM_INSTANCE_ID to NumberWatchPref.BacklightTimeoutMs.id, "value" to "5000 ms"),
@@ -251,7 +265,7 @@ class WatchSettingsPluginTest {
     @Test
     fun setValueRefusesANumberTheWatchWouldReject() = runTest {
         val prefs = FakeWatchPrefs()
-        val result = WatchSettingsPlugin(prefs).invoke(
+        val result = WatchSettingsPlugin(prefs, NO_WATCH).invoke(
             WatchSettingsActions.SET_VALUE,
             args(PARAM_INSTANCE_ID to NumberWatchPref.BacklightTimeoutMs.id, "value" to "99999"),
         )
@@ -264,7 +278,7 @@ class WatchSettingsPluginTest {
     @Test
     fun aQuietTimeScheduleReadsAndTakesItsTextForm() = runTest {
         val prefs = FakeWatchPrefs()
-        val plugin = WatchSettingsPlugin(prefs)
+        val plugin = WatchSettingsPlugin(prefs, NO_WATCH)
         val slot = QuietTimeSlotWatchPref.QuietTimeSlot2
         assertEquals(
             mapOf(SourceShapeNames.SHORT_TEXT to "{\"text\":\"none\"}"),
@@ -287,7 +301,7 @@ class WatchSettingsPluginTest {
     @Test
     fun anUnknownSettingIsRejectedRatherThanWrittenToTheFirstOne() = runTest {
         val prefs = FakeWatchPrefs()
-        val result = WatchSettingsPlugin(prefs).invoke(
+        val result = WatchSettingsPlugin(prefs, NO_WATCH).invoke(
             WatchSettingsActions.SET_ON,
             args(PARAM_INSTANCE_ID to "no_such_setting", "on" to "true"),
         )
@@ -298,7 +312,7 @@ class WatchSettingsPluginTest {
 
     @Test
     fun theSwitchActionAsksForTheInstanceAndTheStateToPutItIn() {
-        val setOn = WatchSettingsPlugin(FakeWatchPrefs()).action(WatchSettingsActions.SET_ON)
+        val setOn = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH).action(WatchSettingsActions.SET_ON)
         assertEquals(listOf(PARAM_INSTANCE_ID, "on"), setOn?.requiredParams)
         // `on` is a value, so nothing can fire this blind; a tile fills it from the checkbox
         // it is already drawing.
@@ -307,12 +321,49 @@ class WatchSettingsPluginTest {
 
     @Test
     fun readingNeedsReadAndChangingNeedsWrite() {
-        val plugin = WatchSettingsPlugin(FakeWatchPrefs())
+        val plugin = WatchSettingsPlugin(FakeWatchPrefs(), NO_WATCH)
         plugin.sources.forEach {
             assertEquals(setOf(PluginPermissions.READ_WATCH_SETTINGS), requiredOfCaller(it))
         }
         plugin.actions.forEach {
             assertEquals(setOf(PluginPermissions.WRITE_WATCH_SETTINGS), requiredOfCaller(it))
         }
+    }
+    @Test
+    fun theLegacyQuietTimeKeysAreLeftOutOnSlotFirmware() = runTest {
+        val legacy = ScheduleWatchPref.QuietTimeWeekdaySchedule.id
+        val older = WatchSettingsPlugin(FakeWatchPrefs(), firmware(4, 41))
+        assertTrue(older.instance(WatchSettingsPlugin.ITEM_TEXT, legacy) != null)
+        val slots = WatchSettingsPlugin(FakeWatchPrefs(), firmware(4, 42))
+        assertNull(slots.instance(WatchSettingsPlugin.ITEM_TEXT, legacy))
+        assertNull(slots.instance(WatchSettingsPlugin.ITEM_SWITCH, BoolWatchPref.QuietTimeWeekdayScheduleEnabled.id))
+        assertTrue(slots.instance(WatchSettingsPlugin.ITEM_TEXT, QuietTimeSlotWatchPref.QuietTimeSlot0.id) != null)
+    }
+
+    @Test
+    fun aWriteOfALegacyQuietTimeKeyIsRefusedOnSlotFirmware() = runTest {
+        val prefs = FakeWatchPrefs()
+        val plugin = WatchSettingsPlugin(prefs, firmware(4, 47))
+        val result = plugin.invoke(
+            WatchSettingsActions.SET_VALUE,
+            args(PARAM_INSTANCE_ID to ScheduleWatchPref.QuietTimeWeekdaySchedule.id, "value" to "23:00-06:00"),
+        )
+        assertFalse(result.ok)
+        assertEquals(PluginErrors.INVALID_ARGS, result.code)
+        assertTrue("qtSchedule0" in result.message.orEmpty(), result.message)
+        assertFalse(
+            plugin.invoke(
+                WatchSettingsActions.SET_ON,
+                args(PARAM_INSTANCE_ID to BoolWatchPref.QuietTimeWeekdayScheduleEnabled.id, "on" to "true"),
+            ).ok
+        )
+        assertTrue(prefs.written.isEmpty())
+        // The older firmware still takes it.
+        assertTrue(
+            WatchSettingsPlugin(prefs, firmware(4, 41)).invoke(
+                WatchSettingsActions.SET_VALUE,
+                args(PARAM_INSTANCE_ID to ScheduleWatchPref.QuietTimeWeekdaySchedule.id, "value" to "23:00-06:00"),
+            ).ok
+        )
     }
 }
