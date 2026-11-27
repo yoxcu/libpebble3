@@ -60,6 +60,23 @@ class QuickLaunchActionSupportTest {
         assertNull(ql.value(params(WatchType.BASALT, "v4.4.2")))
     }
 
+    /** Fork (stoandl): Clear Notification History is a system app from fw 4.38.0 on, on every board. */
+    @Test
+    fun clearNotificationsNeeds438OnAnyWatch() {
+        assertEquals(Uuid.parse("d9c0d758-54bd-45b1-99ac-2a3a889350c9"), SystemAppIDs.CLEAR_NOTIFICATIONS_UUID)
+        val clear = SystemAppIDs.CLEAR_NOTIFICATIONS_UUID
+        val support = assertNotNull(QuickLaunchActionSupport.of(clear))
+        assertEquals(WatchPrefMinFirmware(4, 38), support.minFirmware)
+        assertEquals(WatchType.entries.toSet(), support.watchTypes)
+        assertEquals(true, QuickLaunchActionSupport.isLaunchableOn(clear, WatchType.BASALT, params(WatchType.BASALT, "v4.38.0").firmwareVersion))
+        assertEquals(true, QuickLaunchActionSupport.isLaunchableOn(clear, WatchType.FLINT, params(WatchType.FLINT, "v4.41.2").firmwareVersion))
+        assertEquals(false, QuickLaunchActionSupport.isLaunchableOn(clear, WatchType.EMERY, params(WatchType.EMERY, "v4.37.0").firmwareVersion))
+        assertEquals(false, QuickLaunchActionSupport.isLaunchableOn(clear, WatchType.BASALT, params(WatchType.BASALT, "v4.4.2").firmwareVersion))
+        val ql = item(QuicklaunchWatchPref.QlUp, true, clear)
+        assertNotNull(ql.value(params(WatchType.DIORITE, "v4.38.2")))
+        assertNull(ql.value(params(WatchType.DIORITE, "v4.37.1")))
+    }
+
     @Test
     fun otherActionsAndAppsGoEverywhere() {
         assertNull(QuickLaunchActionSupport.of(SystemAppIDs.QUIET_TIME_TOGGLE_UUID))

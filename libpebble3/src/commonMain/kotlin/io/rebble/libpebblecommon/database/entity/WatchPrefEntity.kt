@@ -7,6 +7,7 @@ import io.rebble.libpebblecommon.LibPebbleConfig
 import io.rebble.libpebblecommon.SystemAppIDs.HEALTH_APP_UUID
 import io.rebble.libpebblecommon.SystemAppIDs.QUIET_TIME_TOGGLE_UUID
 import io.rebble.libpebblecommon.SystemAppIDs.TIMELINE_FUTURE_UUID
+import io.rebble.libpebblecommon.SystemAppIDs.CLEAR_NOTIFICATIONS_UUID
 import io.rebble.libpebblecommon.SystemAppIDs.TOUCH_TOGGLE_UUID
 import io.rebble.libpebblecommon.database.MillisecondInstant
 import io.rebble.libpebblecommon.database.asMillisecond
@@ -209,6 +210,11 @@ internal data class QuickLaunchActionSupport(
         private val byUuid = mapOf(
             // Toggle Touch (fw 4.39.0, `TOUCH_TOGGLE` under CONFIG_TOUCH): obelix (emery) and getafix (gabbro).
             TOUCH_TOGGLE_UUID to QuickLaunchActionSupport(WatchPrefMinFirmware(4, 39), setOf(WatchType.EMERY, WatchType.GABBRO)),
+            // stoandl: Clear Notification History (`NOTIFICATIONS_CLEAR_HISTORY`, system app -100) came with the
+            // Quick Launch action picker of fw 4.38.0 (with "Nothing", -101), on every board. Upstream lists it in
+            // SYSTEM_SHORTCUTS for every watch; older firmware reads it as an uninstalled app (before 4.40 a tap
+            // on such a button reboots the watch).
+            CLEAR_NOTIFICATIONS_UUID to QuickLaunchActionSupport(WatchPrefMinFirmware(4, 38), WatchType.entries.toSet()),
         )
 
         /** What the action [uuid] needs, or null when every watch has it (or it is an app). */
