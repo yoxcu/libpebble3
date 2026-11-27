@@ -467,6 +467,10 @@ public data class HealthSettings internal constructor(
     val hrZone1Threshold: Short,
     val hrZone2Threshold: Short,
     val hrZone3Threshold: Short,
+    // stoandl: ActivitySpO2Settings (PebbleOS 4.42.0 and later; the sensor is on the Time 2 only).
+    // Defaulted at the end, so upstream's constructor calls still compile.
+    val spo2Enabled: Boolean = false,
+    val spo2MeasurementInterval: HRMonitoringInterval = HRMonitoringInterval.TenMin,
 )
 
 /** Time range for displaying health data */

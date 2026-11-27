@@ -18,6 +18,7 @@ private val logger = Logger.withTag("HealthDataParser")
  * - Firmware 4.0 (version 7) - adds heart rate data
  * - Firmware 4.1 (version 12) - adds heart rate weight
  * - Firmware 4.3 (version 13) - adds heart rate zone
+ * - Firmware 4.38 (version 14) - adds SpO2 percent and quality (stoandl)
  *
  * @param payload Raw byte array from the watch
  * @param itemSize Size of each data item in bytes
@@ -87,6 +88,8 @@ internal fun parseStepsData(payload: ByteArray, itemSize: UShort): List<HealthDa
             var heartRate = 0
             var heartRateWeight = 0
             var heartRateZone = 0
+            var spo2Percent = 0
+            var spo2Quality = 0
 
             if (version >= VERSION_FW_3_11) {
                 restingGramCalories = buffer.getUShort().toInt()
@@ -106,6 +109,12 @@ internal fun parseStepsData(payload: ByteArray, itemSize: UShort): List<HealthDa
                 heartRateZone = buffer.getUByte().toInt()
             }
 
+            // stoandl: read the SpO2 bytes instead of skipping them.
+            if (version >= VERSION_FW_4_38 && sampleSize >= VERSION_FW_4_38_SAMPLE_SIZE) {
+                spo2Percent = buffer.getUByte().toInt()
+                spo2Quality = buffer.getUByte().toInt()
+            }
+
             // Newer versions append fields to each sample
             val unread = sampleSize - (buffer.readPosition - sampleStart)
             if (unread > 0) buffer.getBytes(unread)
@@ -123,7 +132,9 @@ internal fun parseStepsData(payload: ByteArray, itemSize: UShort): List<HealthDa
                     distanceCm = distanceCm,
                     heartRate = heartRate,
                     heartRateZone = heartRateZone,
-                    heartRateWeight = heartRateWeight
+                    heartRateWeight = heartRateWeight,
+                    spo2Percent = spo2Percent,
+                    spo2Quality = spo2Quality,
                 )
             )
 
@@ -254,6 +265,9 @@ private val VERSION_FW_4_0: UShort = 7u
 private val VERSION_FW_4_1: UShort = 12u
 private val VERSION_FW_4_3: UShort = 13u
 private const val VERSION_FW_4_3_SAMPLE_SIZE = 16
+// stoandl: AlgMinuteDLSSample v14 appends spo2_percent and spo2_quality.
+private val VERSION_FW_4_38: UShort = 14u
+private const val VERSION_FW_4_38_SAMPLE_SIZE = 18
 private val SUPPORTED_STEP_VERSIONS = setOf(
     VERSION_FW_3_10_AND_BELOW,
     VERSION_FW_3_11,

@@ -13,6 +13,8 @@ import io.rebble.libpebblecommon.database.entity.HeartRatePreferencesValue.Compa
 import io.rebble.libpebblecommon.database.entity.HeartRatePreferencesValue.Companion.encodeToString
 import io.rebble.libpebblecommon.database.entity.HrmPreferencesValue.Companion.asBytes
 import io.rebble.libpebblecommon.database.entity.HrmPreferencesValue.Companion.encodeToString
+import io.rebble.libpebblecommon.database.entity.Spo2PreferencesValue.Companion.asBytes
+import io.rebble.libpebblecommon.database.entity.Spo2PreferencesValue.Companion.encodeToString
 import io.rebble.libpebblecommon.database.entity.UnitsDistanceValue.Companion.asBytes
 import io.rebble.libpebblecommon.database.entity.UnitsDistanceValue.Companion.encodeToString
 import io.rebble.libpebblecommon.health.HealthSettings
@@ -74,6 +76,8 @@ internal data class HealthSettingsEntry(
             KEY_HRM_PREFERENCES -> HrmPreferencesValue.fromString(value)?.asBytes(params.firmwareVersion)
             KEY_UNITS_DISTANCE -> UnitsDistanceValue.fromString(value)?.asBytes()
             KEY_HEART_RATE_PREFERENCES -> HeartRatePreferencesValue.fromString(value)?.asBytes()
+            // stoandl: null below 4.42.0, so the record waits for a firmware that has its layout.
+            KEY_SPO2_PREFERENCES -> Spo2PreferencesValue.fromString(value)?.asBytes(params.firmwareVersion)
             else -> null
         }
     }
@@ -87,6 +91,8 @@ private const val KEY_ACTIVITY_PREFERENCES = "activityPreferences"
 private const val KEY_HRM_PREFERENCES = "hrmPreferences"
 private const val KEY_UNITS_DISTANCE = "unitsDistance"
 private const val KEY_HEART_RATE_PREFERENCES = "heartRatePreferences"
+// stoandl: ActivitySpO2Settings, synced through the same Prefs BlobDB as hrmPreferences.
+internal const val KEY_SPO2_PREFERENCES = "spo2Preferences"
 private val json = Json { ignoreUnknownKeys = true }
 
 // ActivityHRMSettings struct grew in firmware:
@@ -95,6 +101,15 @@ private val json = Json { ignoreUnknownKeys = true }
 private val FW_HRM_MEASUREMENT_INTERVAL = fwSentinel(4, 9, 146)
 private val FW_HRM_ACTIVITY_TRACKING = fwSentinel(4, 9, 150)
 private val FW_HRM_FIVE_MIN = fwSentinel(4, 39, 0)
+// stoandl: ActivitySpO2Settings became the 3 byte record shaped like ActivityHRMSettings in
+// v4.42.0 (PebbleOS 5507eafca). v4.41.x stores a 1 byte interval-only record and keeps the on/off
+// toggle under a key of its own, and the watch refuses a write of the wrong length.
+private val FW_SPO2_PREFERENCES = fwSentinel(4, 42, 0)
+
+/** stoandl: whether [firmwareVersion] takes the `spo2Preferences` record libpebble3 sends; below it the
+ *  record waits. The one SpO2 firmware gate; the daemon reports it too. */
+internal fun supportsSpo2Preferences(firmwareVersion: FirmwareVersion): Boolean =
+    firmwareVersion >= FW_SPO2_PREFERENCES
 
 public fun currentYear(): Int = Clock.System.todayIn(TimeZone.currentSystemDefault()).year
 
@@ -124,12 +139,17 @@ internal fun HealthSettingsEntryDao.getWatchSettings(): Flow<HealthSettings> {
     val heartRatePrefsFlow = getEntryFlow(KEY_HEART_RATE_PREFERENCES).map {
         HeartRatePreferencesValue.fromString(it?.value) ?: HeartRatePreferencesValue()
     }
+    // stoandl: the 5th flow, ActivitySpO2Settings.
+    val spo2PrefsFlow = getEntryFlow(KEY_SPO2_PREFERENCES).map {
+        Spo2PreferencesValue.fromString(it?.value) ?: Spo2PreferencesValue()
+    }
     return combine(
         activityPrefsFlow,
         unitPrefsFlow,
         hrmPrefsFlow,
         heartRatePrefsFlow,
-    ) { activityPrefs, unitPrefs, hrmPrefs, heartRatePrefs ->
+        spo2PrefsFlow,
+    ) { activityPrefs, unitPrefs, hrmPrefs, heartRatePrefs, spo2Prefs ->
         HealthSettings(
             heightMm = activityPrefs.heightMm,
             weightDag = activityPrefs.weightDag,
@@ -149,6 +169,8 @@ internal fun HealthSettingsEntryDao.getWatchSettings(): Flow<HealthSettings> {
             hrZone1Threshold = heartRatePrefs.zone1Threshold,
             hrZone2Threshold = heartRatePrefs.zone2Threshold,
             hrZone3Threshold = heartRatePrefs.zone3Threshold,
+            spo2Enabled = spo2Prefs.enabled,
+            spo2MeasurementInterval = spo2Prefs.measurementInterval,
         )
     }
 }
@@ -213,6 +235,20 @@ internal suspend fun HealthSettingsEntryDao.setWatchSettings(healthSettings: Hea
             timestamp = now,
         )
     )
+    // stoandl: SpO2 next to the heart rate entries. Without a stored record, the defaults are not
+    // written: the watch's own choice (made on the wrist, not synced yet) wins over a profile save
+    // that never touched SpO2.
+    val previousSpo2 = Spo2PreferencesValue.fromString(getEntry(KEY_SPO2_PREFERENCES)?.value)
+    val spo2 = Spo2PreferencesValue.from(healthSettings, previousSpo2)
+    if (previousSpo2 != null || spo2 != Spo2PreferencesValue()) {
+        insertOrReplace(
+            HealthSettingsEntry(
+                id = KEY_SPO2_PREFERENCES,
+                value = spo2.encodeToString(),
+                timestamp = now,
+            )
+        )
+    }
 }
 
 /** Re-derives the age from the birth year (filling it in if missing), and the heart rate zones from the age. */
@@ -363,6 +399,68 @@ internal data class HrmPreferencesValue(
                 activityTrackingEnabled = activityTrackingEnabled,
                 hasActivityTrackingEnabled = firmwareVersion >= FW_HRM_ACTIVITY_TRACKING,
             ).toBytes()
+    }
+}
+
+/**
+ * stoandl: the watch's ActivitySpO2Settings (`enabled`, `measurement_interval`,
+ * `activity_tracking_enabled`), which shares ActivityHRMSettings' 3 byte layout from PebbleOS
+ * 4.42.0. Only the Time 2 has the sensor; other watches store the record and ignore it.
+ */
+@Serializable
+internal data class Spo2PreferencesValue(
+    val enabled: Boolean = false,
+    /** The firmware treats [HRMonitoringInterval.FiveMin] (and any code it can't name) as 10 minutes. */
+    val measurementInterval: HRMonitoringInterval = HRMonitoringInterval.TenMin,
+    /** SpO2 during activities. Set on the wrist only; stoandl hands the watch's value back. */
+    val activityTrackingEnabled: Boolean = false,
+    /** As [HrmPreferencesValue.unknownMeasurementInterval]: an interval code we can't name, kept verbatim. */
+    val unknownMeasurementInterval: Byte? = null,
+) {
+    companion object {
+        /** The record's length from 4.42.0 ([supportsSpo2Preferences]). */
+        const val SIZE = 3
+
+        fun Spo2PreferencesValue.encodeToString(): String = json.encodeToString(this)
+        fun fromString(value: String?): Spo2PreferencesValue? = value?.let { json.decodeFromString(value) }
+
+        /** Decodes the watch's 3 bytes ([SIZE]; the caller drops a pre-4.42 1 byte record). */
+        fun fromWatchBytes(bytes: UByteArray, previous: Spo2PreferencesValue?): Spo2PreferencesValue {
+            val hrm = HrmPreferencesValue.fromWatchBytes(
+                bytes,
+                previous?.let {
+                    HrmPreferencesValue(measurementInterval = it.measurementInterval)
+                },
+            )
+            return Spo2PreferencesValue(
+                enabled = hrm.enabled,
+                measurementInterval = hrm.measurementInterval,
+                activityTrackingEnabled = hrm.activityTrackingEnabled,
+                unknownMeasurementInterval = hrm.unknownMeasurementInterval,
+            )
+        }
+
+        /** The value to store for [settings]; the rest comes from [previous], as [HrmPreferencesValue.from]. */
+        fun from(settings: HealthSettings, previous: Spo2PreferencesValue?): Spo2PreferencesValue =
+            Spo2PreferencesValue(
+                enabled = settings.spo2Enabled,
+                measurementInterval = settings.spo2MeasurementInterval,
+                activityTrackingEnabled = previous?.activityTrackingEnabled ?: false,
+                unknownMeasurementInterval = previous?.unknownMeasurementInterval
+                    ?.takeIf { settings.spo2MeasurementInterval == previous.measurementInterval },
+            )
+
+        /** The wire form, or null when [supportsSpo2Preferences] says the firmware has another layout. */
+        fun Spo2PreferencesValue.asBytes(firmwareVersion: FirmwareVersion): UByteArray? {
+            if (!supportsSpo2Preferences(firmwareVersion)) return null
+            return HrmPreferencesBlobItem(
+                enabled = enabled,
+                measurementInterval = unknownMeasurementInterval ?: measurementInterval.value,
+                hasMeasurementInterval = true,
+                activityTrackingEnabled = activityTrackingEnabled,
+                hasActivityTrackingEnabled = true,
+            ).toBytes()
+        }
     }
 }
 

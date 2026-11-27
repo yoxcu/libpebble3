@@ -1,5 +1,6 @@
 package io.rebble.libpebblecommon.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -17,7 +18,12 @@ public data class HealthDataEntity internal constructor(
     val distanceCm: Int,
     val heartRate: Int = 0,
     val heartRateZone: Int = 0,
-    val heartRateWeight: Int = 0
+    val heartRateWeight: Int = 0,
+    // stoandl: the v14 minute record's SpO2 (PebbleOS 4.38.0, Time 2 only); 0 = no reading.
+    @ColumnInfo(defaultValue = "0")
+    val spo2Percent: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val spo2Quality: Int = 0,
 )
 
 @Entity(

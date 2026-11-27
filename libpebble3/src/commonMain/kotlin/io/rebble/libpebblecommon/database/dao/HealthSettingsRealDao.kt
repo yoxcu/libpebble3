@@ -17,6 +17,9 @@ import io.rebble.libpebblecommon.database.entity.HeartRatePreferencesValue
 import io.rebble.libpebblecommon.database.entity.HeartRatePreferencesValue.Companion.encodeToString
 import io.rebble.libpebblecommon.database.entity.HrmPreferencesValue
 import io.rebble.libpebblecommon.database.entity.HrmPreferencesValue.Companion.encodeToString
+import io.rebble.libpebblecommon.database.entity.KEY_SPO2_PREFERENCES
+import io.rebble.libpebblecommon.database.entity.Spo2PreferencesValue
+import io.rebble.libpebblecommon.database.entity.Spo2PreferencesValue.Companion.encodeToString
 import io.rebble.libpebblecommon.database.entity.UnitsDistanceValue
 import io.rebble.libpebblecommon.database.entity.UnitsDistanceValue.Companion.encodeToString
 import io.rebble.libpebblecommon.database.entity.updateAgeDerivedSettings
@@ -65,6 +68,21 @@ internal interface HealthSettingsEntryRealDao : HealthSettingsEntryDao {
                     HrmPreferencesValue.fromWatchBytes(write.value, previous).also {
                         it.unknownMeasurementInterval?.let { code ->
                             logger.w { "Watch sent HRM interval code $code (newer firmware?); keeping it as is" }
+                        }
+                    }.encodeToString()
+                }
+                // stoandl: the 3 byte ActivitySpO2Settings of PebbleOS 4.42.0 (an on-wrist change).
+                // v4.41.x syncs a 1 byte interval-only record under the same key; it has no on/off
+                // toggle, so it is acknowledged and dropped.
+                KEY_SPO2_PREFERENCES -> {
+                    if (write.value.size < Spo2PreferencesValue.SIZE) {
+                        logger.d { "Ignoring a ${write.value.size} byte $key record (firmware before 4.42.0)" }
+                        return BlobResponse.BlobStatus.Success
+                    }
+                    val previous = Spo2PreferencesValue.fromString(getEntry(key)?.value)
+                    Spo2PreferencesValue.fromWatchBytes(write.value, previous).also {
+                        it.unknownMeasurementInterval?.let { code ->
+                            logger.w { "Watch sent SpO2 interval code $code (newer firmware?); keeping it as is" }
                         }
                     }.encodeToString()
                 }

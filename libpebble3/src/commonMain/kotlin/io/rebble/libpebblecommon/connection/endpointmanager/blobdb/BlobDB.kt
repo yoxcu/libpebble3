@@ -448,7 +448,8 @@ internal class BlobDB(
             "activityPreferences",
             "unitsDistance",
             "hrmPreferences",
-            "heartRatePreferences" -> BlobDatabase.HealthParams
+            "heartRatePreferences",
+            "spo2Preferences" /* stoandl */ -> BlobDatabase.HealthParams
             else -> message.database
         }
     }
