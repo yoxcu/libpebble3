@@ -87,6 +87,13 @@ internal data class WatchPrefItem(
             logger.d { "Not sending watch pref $id: a watch with ${type.retiredBy} reads the key as something else" }
             return null
         }
+        // stoandl: an option newer than the watch's firmware is refused (or reset to the default), so it waits
+        // like a key newer than the whitelist.
+        val optionMinFirmware = (type as? EnumWatchPref)?.let { pref -> value.toUByteOrNull()?.let { pref.optionMinFirmware(it) } }
+        if (optionMinFirmware != null && !optionMinFirmware.isMetBy(params.firmwareVersion)) {
+            logger.d { "Not sending watch pref $id = $value: the option needs PebbleOS $optionMinFirmware, watch runs ${params.firmwareVersion.stringVersion}" }
+            return null
+        }
         logger.v { "trying to insert watch pref to watch blobdb: $id / $value" }
         val bytes = try {
             when (type.type) {
@@ -229,6 +236,25 @@ internal data class QuickLaunchActionSupport(
             of(uuid)?.isMetBy(watchType, firmware) != false
     }
 }
+
+/**
+ * Fork (stoandl): the oldest PebbleOS that takes the option [code] of this enum pref, or null when every
+ * release with the key does. Older firmware refuses a newer code: v4.41 `prv_set_s_units_wind` resets the
+ * watch to Automatic for m/s and knots (UnitsWind grew to 5 in v4.42.0), and the vibe scores 15 to 20 are
+ * VIBE_DEFs of v4.38.0 (12 in v4.37.0, 18 from v4.38.0). [WatchPrefItem.value] sends nothing below it, as
+ * for [minFirmware]; a code that is no option ([UnknownWatchPrefEnum]) came from the watch and has no gate.
+ */
+internal fun EnumWatchPref.optionMinFirmware(code: UByte): WatchPrefMinFirmware? = when {
+    this == EnumWatchPref.WindSpeed && code in WIND_UNITS_4_42 -> WatchPrefMinFirmware(4, 42)
+    options.any { it is VibeScore } && code in VIBE_SCORES_4_38 -> WatchPrefMinFirmware(4, 38)
+    else -> null
+}
+
+private val WIND_UNITS_4_42 = setOf(WindUnits.MetersPerSecond.code, WindUnits.Knots.code)
+private val VIBE_SCORES_4_38 = listOf(
+    VibeScore.DoublePulseMedium, VibeScore.PebbleMorse, VibeScore.Heartbeat,
+    VibeScore.DoubleTap, VibeScore.Wave, VibeScore.Imperial,
+).map { it.code }.toSet()
 
 internal class QLMappable(
     enabled: Boolean = true,
@@ -466,6 +492,15 @@ public enum class ScheduleWatchPref(
 public sealed interface WatchPrefEnum {
     public val code: UByte
     public val displayName: String
+}
+
+/**
+ * Fork (stoandl): a code the watch holds that is none of the pref's options, e.g. a vibe score newer than
+ * this libpebble3. Kept verbatim, so it shows as what it is and is written back unchanged, instead of
+ * reading (and on the next write becoming) the default. In no options list.
+ */
+internal data class UnknownWatchPrefEnum(override val code: UByte) : WatchPrefEnum {
+    override val displayName: String get() = "Unknown ($code)"
 }
 
 /** Matches NumPreferredContentSizes / NotificationContentSizeSystem in PebbleOS. */
@@ -929,7 +964,7 @@ public enum class EnumWatchPref(
     override val type: WatchPrefType = WatchPrefType.TypeUInt8
     override fun decodeValue(value: String): WatchPrefEnum {
         val code = value.toUByteOrNull() ?: return defaultValue
-        return options.firstOrNull { it.code == code } ?: defaultValue
+        return options.firstOrNull { it.code == code } ?: UnknownWatchPrefEnum(code) // stoandl: was defaultValue
     }
 
     override fun encodeValue(value: WatchPrefEnum): String = value.code.toString()
