@@ -76,7 +76,9 @@ internal data class WatchPrefItem(
         }
         val type = WatchPref.from(id)
         if (type == null) {
-            logger.d { "Don't know how to encode watch pref key: $id" }
+            // stoandl: TRACE, so the DEBUG lines above and below (why a known key isn't sent) aren't buried in keys
+            // the firmware has and libpebble3 doesn't map.
+            logger.v { "Don't know how to encode watch pref key: $id" }
             return null
         }
         // Fork (stoandl): older firmware rejects the key, leaving the record dirty and re-sent on every connect.
@@ -1446,7 +1448,7 @@ internal fun DbWrite.asWatchPrefItem(params: ValueParams): WatchPrefItem? {
         }
         val type = WatchPref.from(id)
         if (type == null) {
-            logger.d("Unknown watch pref type from blobdb: $id")
+            logger.v { "Unknown watch pref type from blobdb: $id" } // stoandl: TRACE, as in value()
             return null
         }
         if (!type.isReadBy(params.capabilities)) { // stoandl
