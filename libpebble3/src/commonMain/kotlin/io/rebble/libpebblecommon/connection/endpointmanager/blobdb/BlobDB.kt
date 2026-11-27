@@ -105,6 +105,28 @@ internal class RealTimeProvider : TimeProvider {
 @Serializable
 internal data class DevicesWhichHaveSyncedSettings(val identifiers: Set<String>)
 
+/**
+ * Fork (stoandl): which watch-pref keys a watch's last full settings sync was read with. Upstream asks a watch
+ * for all its prefs once ([DevicesWhichHaveSyncedSettings]); a key this library didn't know then was answered
+ * Success unread, the watch cleared its dirty flag, and nothing asks for it again. [CURRENT] goes up when the fork
+ * learns keys a watch may already hold, and a watch synced below it is asked for a full sync once more.
+ */
+internal object WatchPrefsSchema {
+    /** 1: the Quiet Time schedule slots of PebbleOS 4.42 (`qtSchedule0` to `qtSchedule4`). */
+    const val CURRENT: Int = 1
+    private const val PREF_KEY_PREFIX = "watchPrefsSchema."
+
+    fun stored(settings: Settings, identifier: String): Int = settings.getInt(PREF_KEY_PREFIX + identifier, 0)
+
+    fun markCurrent(settings: Settings, identifier: String) {
+        settings.putInt(PREF_KEY_PREFIX + identifier, CURRENT)
+    }
+
+    /** Whether to ask the watch for all its prefs: a wiped watch, one never synced, or one synced with fewer keys. */
+    fun needsFullSync(unfaithful: Boolean, previouslySynced: Boolean, storedSchema: Int): Boolean =
+        unfaithful || !previouslySynced || storedSchema < CURRENT
+}
+
 @OptIn(ExperimentalSettingsApi::class)
 internal class BlobDB(
     private val watchScope: ConnectionCoroutineScope,
@@ -240,6 +262,7 @@ internal class BlobDB(
         )
         val deviceHasPreviouslySyncedSettings =
             loadDevicePreviousSettingsSyncState().identifiers.contains(identifier.asString)
+        var prefsSchema = WatchPrefsSchema.stored(settings, identifier.asString)
         // Fork (stoandl): a connection that wipes the watch (below) bounds its notification catch-up.
         // Recorded here, not when the sync starts: the connection turns Connected as soon as init()
         // returns, which persists the watch as known — a drop during the handshake below would otherwise
@@ -287,7 +310,11 @@ internal class BlobDB(
                 }
             }
 
-            if (unfaithful || !deviceHasPreviouslySyncedSettings) {
+            // Fork (stoandl): also once for a watch synced before the fork knew all its keys (WatchPrefsSchema).
+            if (WatchPrefsSchema.needsFullSync(unfaithful, deviceHasPreviouslySyncedSettings, prefsSchema)) {
+                if (!unfaithful && deviceHasPreviouslySyncedSettings) {
+                    logger.d { "Asking for all watch prefs again: last synced with schema $prefsSchema, now ${WatchPrefsSchema.CURRENT}" }
+                }
                 if (blobDbVersion >= 1) {
                     // Request a full sync of watch prefs
                     val dirtyResponse = blobDBService.send(
@@ -305,6 +332,10 @@ internal class BlobDB(
                     logger.v { "write: $message" }
                     if (message.database == BlobDatabase.WatchPrefs && !deviceHasPreviouslySyncedSettings) {
                         markDeviceHasSyncedSettings()
+                    }
+                    if (message.database == BlobDatabase.WatchPrefs && prefsSchema < WatchPrefsSchema.CURRENT) {
+                        WatchPrefsSchema.markCurrent(settings, identifier.asString)
+                        prefsSchema = WatchPrefsSchema.CURRENT
                     }
                     val effectiveDatabase = effectiveDatabaseFor(message)
                     val dao = blobDatabases.get().find { it.databaseId() == effectiveDatabase }
