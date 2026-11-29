@@ -509,9 +509,9 @@ internal class Locker internal constructor(
             // A permissions-only change doesn't make the watch reload the binary
             new.copy(watchPermissions = lockerEntryDao.getEntry(new.id)?.watchPermissions ?: 0)
         }
-        lockerPBWCache.deleteApp(lockerEntry.id)  // Clear old version(s) if re-sideloading
+        // stoandl: copy first, then clear the old version(s): the pbw may be the cached copy itself
         pbwApp.source().buffered().use {
-            lockerPBWCache.addPBWFileForApp(lockerEntry.id, pbwApp.info.versionLabel, it)
+            lockerPBWCache.replacePBWFileForApp(lockerEntry.id, pbwApp.info.versionLabel, it)
         }
         // A plugin-only pbw never reaches the watch.
         val tasks = if (loadOnWatch && type != AppType.Plugin) {
@@ -1000,6 +1000,23 @@ internal abstract class LockerPBWCache(private val context: AppContext) {
             if (sep <= 0) return@mapNotNull null
             name.substring(0, sep) to name.substring(sep + 1).removeSuffix(".pbw")
         }.groupBy({ it.first }, { it.second })
+    }
+
+    /**
+     * stoandl: [appId]'s only cached pbw becomes [source] at [version], read in full before the old version(s) go,
+     * so a sideload of a file in this cache (e.g. `pbw-cache/<uuid>_<version>.pbw`) doesn't delete its own source.
+     * The copy waits under a name no app id starts with, so [deleteApp] leaves it alone.
+     */
+    fun replacePBWFileForApp(appId: Uuid, version: String, source: Source) {
+        val target = pathForApp(appId, version)
+        val incoming = Path(cacheDir, ".incoming-$appId.pbw")
+        try {
+            SystemFileSystem.sink(incoming).use { sink -> source.transferTo(sink) }
+            deleteApp(appId)
+            SystemFileSystem.atomicMove(incoming, target)
+        } finally {
+            if (SystemFileSystem.exists(incoming)) SystemFileSystem.delete(incoming)
+        }
     }
 
     fun addPBWFileForApp(appId: Uuid, version: String, source: Source) {
