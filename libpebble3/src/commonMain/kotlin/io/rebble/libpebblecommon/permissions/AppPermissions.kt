@@ -354,6 +354,8 @@ internal class AppPermissions internal constructor(
                     askedAtMs = existing[permission]?.askedAtMs,
                     reason = declaredBy?.reason,
                     required = declaredBy?.required,
+                    // stoandl: a decision is no new declaration: keep the manifest's (a fresh row isn't one)
+                    declared = existing[permission]?.declared == true,
                 )
             }
         )
@@ -459,6 +461,7 @@ internal class AppPermissions internal constructor(
                 askedAtMs = held?.askedAtMs,
                 reason = declaredBy?.reason,
                 required = declaredBy?.required,
+                declared = held?.declared == true, // stoandl: as in setDecisions
             )
         })
     }
