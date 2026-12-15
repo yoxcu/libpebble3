@@ -121,7 +121,10 @@ internal class PhoneCalendarSyncer(
         existingCalendars.forEach { existingCalendar ->
             val matchingCalendar = calendars.find { it.platformId == existingCalendar.platformId }
             if (matchingCalendar != null) {
-                val updateCal = existingCalendar.copy(
+                // stoandl: only the system calendar's columns; the row read above can be seconds old by now,
+                // and writing it whole undid an enabled flag or icon the user set in between.
+                calendarDao.updateFromSystem(
+                    calendarId = existingCalendar.id,
                     platformId = matchingCalendar.platformId,
                     name = matchingCalendar.name,
                     ownerName = matchingCalendar.ownerName,
@@ -131,7 +134,6 @@ internal class PhoneCalendarSyncer(
                     visible = matchingCalendar.visible,
                     writable = matchingCalendar.writable,
                 )
-                calendarDao.update(updateCal)
             } else {
                 calendarDao.delete(existingCalendar)
             }
