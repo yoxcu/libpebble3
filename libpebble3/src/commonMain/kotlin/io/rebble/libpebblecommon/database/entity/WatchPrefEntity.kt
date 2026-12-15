@@ -96,6 +96,10 @@ internal data class WatchPrefItem(
             logger.d { "Not sending watch pref $id: from PebbleOS ${type.retiredFrom} the watch only mirrors it from its Quiet Time schedules" }
             return null
         }
+        if (!type.isReadOn(params.platform)) { // stoandl
+            logger.d { "Not sending watch pref $id: ${params.platform.codename} firmware doesn't read the key" }
+            return null
+        }
         // stoandl: an option newer than the watch's firmware is refused (or reset to the default), so it waits
         // like a key newer than the whitelist.
         val optionMinFirmware = (type as? EnumWatchPref)?.let { pref -> value.toUByteOrNull()?.let { pref.optionMinFirmware(it) } }
@@ -561,6 +565,41 @@ internal val WatchPref<*>.minFirmware: WatchPrefMinFirmware?
  */
 internal val WatchPref<*>.retiredFrom: WatchPrefMinFirmware?
     get() = QUIET_TIME_SLOTS_FIRMWARE.takeIf { this in QuietTimeSlotWatchPref.retiredLegacy }
+
+/**
+ * Fork (stoandl): the boards whose firmware reads this pref; null = every board. The one table of keys a
+ * board's firmware build leaves out of its settings whitelist (or ignores): Legacy App Display only with
+ * CONFIG_APP_SCALING (Pebble Time 2 and Round 2, `pebble/Kconfig`), Dynamic Backlight only with
+ * CONFIG_DYNAMIC_BACKLIGHT (not on the Pebble 2 Duo's asterix board), the touch keys only on a PLATFORM_TOUCH
+ * board (`Kconfig.emery`, `Kconfig.gabbro`), the accent colour not on a black-and-white display (PBL_BW
+ * ignores it, `prefs.c`). [WatchPrefItem.value] sends none of them to another board: a whitelisted key there
+ * does nothing, one left out of the whitelist is refused ("Rejecting non-whitelisted setting") and stays dirty.
+ * Withholding a key that does nothing is harmless, so a board is left out wherever its firmware has no use for it.
+ */
+internal val WatchPref<*>.boards: Set<WatchType>?
+    get() = when (this) {
+        EnumWatchPref.LegacyAppDisplay,
+        BoolWatchPref.TouchEnabled,
+        BoolWatchPref.TouchNavigationMenu,
+        EnumWatchPref.BacklightTouch,
+        BoolWatchPref.QuietTimeTouchBacklight,
+        -> TOUCH_BOARDS
+        EnumWatchPref.DynamicBacklightMode -> DYNAMIC_BACKLIGHT_BOARDS
+        ColorWatchPref.ThemeHighlightColor -> COLOR_BOARDS
+        else -> null
+    }
+
+/** Fork (stoandl): the Pebble Time 2 and the Pebble Round 2, the boards with a touch screen and app scaling. */
+private val TOUCH_BOARDS = setOf(WatchType.EMERY, WatchType.GABBRO)
+
+/** Fork (stoandl): every board but the Pebble 2 Duo's, which has no ambient-light dynamic backlight. */
+private val DYNAMIC_BACKLIGHT_BOARDS = WatchType.entries.toSet() - WatchType.FLINT
+
+/** Fork (stoandl): the boards with a colour display. */
+private val COLOR_BOARDS = WatchType.entries.toSet() - setOf(WatchType.APLITE, WatchType.DIORITE, WatchType.FLINT)
+
+/** Fork (stoandl): whether a [platform] watch's firmware reads this pref ([boards]). */
+internal fun WatchPref<*>.isReadOn(platform: WatchType): Boolean = boards.let { it == null || platform in it }
 
 /** Fork (stoandl): whether [firmware] still takes this pref from a phone ([retiredFrom]). */
 internal fun WatchPref<*>.isTakenBy(firmware: FirmwareVersion): Boolean =
