@@ -410,13 +410,17 @@ internal data class HrmPreferencesValue(
  * stoandl: the watch's ActivitySpO2Settings (`enabled`, `measurement_interval`,
  * `activity_tracking_enabled`), which shares ActivityHRMSettings' 3 byte layout from PebbleOS
  * 4.42.0. Only the Time 2 has the sensor; other watches store the record and ignore it.
+ * `activity_tracking_enabled` is unused from 4.45 (fw 57e61e3f6), but stays in the record.
  */
 @Serializable
 internal data class Spo2PreferencesValue(
     val enabled: Boolean = false,
     /** The firmware treats [HRMonitoringInterval.FiveMin] (and any code it can't name) as 10 minutes. */
     val measurementInterval: HRMonitoringInterval = HRMonitoringInterval.TenMin,
-    /** SpO2 during activities. Set on the wrist only; stoandl hands the watch's value back. */
+    /**
+     * SpO2 during activities: a wrist toggle on PebbleOS 4.42–4.44; unused from 4.45 (fw 57e61e3f6)
+     * but still in the record, so stoandl hands the watch's value back unchanged.
+     */
     val activityTrackingEnabled: Boolean = false,
     /** As [HrmPreferencesValue.unknownMeasurementInterval]: an interval code we can't name, kept verbatim. */
     val unknownMeasurementInterval: Byte? = null,
