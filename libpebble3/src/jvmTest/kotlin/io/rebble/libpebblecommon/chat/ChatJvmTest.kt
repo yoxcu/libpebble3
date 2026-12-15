@@ -142,10 +142,12 @@ class ChatJvmTest {
     fun aHostThatDoesNotSendHasNoRepliesRecord() = runBlocking {
         build(supported = false, FakeChat(ChatAvailability.Ready))
         val koin = koin()
-        koin.get<ChatManager>().init()
         val replies = koin.get<ChatRepliesEntryDao>()
-        // The record an earlier graph left in the shared database goes too.
-        until("no replies record") { replies.getEntry(ChatRepliesEntry.KEY) == null }
+        // The record an earlier run left (seeded here: no other test leaves one behind) goes too.
+        replies.insertOrReplace(ChatRepliesEntry(ChatRepliesEntry.KEY, listOf("On the way!")))
+        assertNotNull(replies.getEntry(ChatRepliesEntry.KEY))
+        koin.get<ChatManager>().init()
+        until("the replies record withdrawn") { replies.getEntry(ChatRepliesEntry.KEY) == null }
         delay(300)
         assertNull(replies.getEntry(ChatRepliesEntry.KEY))
     }
