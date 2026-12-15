@@ -2,6 +2,8 @@ package io.rebble.libpebblecommon.js
 
 import co.touchlab.kermit.Logger
 import com.eygraber.uri.Uri
+import io.rebble.libpebblecommon.LibPebbleStrings
+import io.rebble.libpebblecommon.LibPebbleStringsFlow
 import io.rebble.libpebblecommon.WatchConfigFlow
 import io.rebble.libpebblecommon.database.dao.TimelineNotificationRealDao
 import io.rebble.libpebblecommon.database.dao.TimelinePinRealDao
@@ -51,6 +53,7 @@ public class RemoteTimelineEmulator internal constructor(
     private val timelineReminderRealDao: TimelineReminderRealDao,
     private val timelineNotificationRealDao: TimelineNotificationRealDao,
     private val permissions: AppPermissions,
+    private val strings: LibPebbleStringsFlow,
 ) : HttpInterceptor {
     override val servedLocally: Boolean = true
 
@@ -112,7 +115,7 @@ public class RemoteTimelineEmulator internal constructor(
     internal suspend fun insertPin(appUuid: Uuid, pin: TimelinePinJson) {
         val existingPin = timelinePinRealDao.getPinsForWatchapp(appUuid).find { it.backingId == pin.id }
         val pinUuid = existingPin?.itemId ?: Uuid.random()
-        val timelinePin = asPin(jsonPin = pin, appUuid = appUuid, pinUuid = pinUuid)
+        val timelinePin = asPin(jsonPin = pin, appUuid = appUuid, pinUuid = pinUuid, strings = strings.value)
         //        logger.v { "insertPin: timelinePin=$timelinePin" }
         if (timelinePin == null) {
             logger.w { "insert pin == null" }
@@ -122,11 +125,11 @@ public class RemoteTimelineEmulator internal constructor(
         timelinePinRealDao.insertOrReplace(timelinePin)
         pin.notificationFor(existingPin, timelinePin)
             ?.takeIf { mayShowNotifications(appUuid) }
-            ?.let { asNotification(it, appUuid) }
+            ?.let { asNotification(it, appUuid, strings.value) }
             ?.let { timelineNotificationRealDao.insertOrReplace(it) }
         timelineReminderRealDao.markForDeletionByParentId(timelinePin.itemId)
         pin.reminders?.forEach { reminder ->
-            val timelineReminder = asReminder(jsonReminder = reminder, pinUuid = pinUuid)
+            val timelineReminder = asReminder(jsonReminder = reminder, pinUuid = pinUuid, strings = strings.value)
             timelineReminder?.let { timelineReminderRealDao.insertOrReplace(it) }
         }
     }
@@ -142,12 +145,12 @@ public class RemoteTimelineEmulator internal constructor(
             return
         }
         if (!mayShowNotifications(appUuid)) return
-        asNotification(notification, appUuid)?.let { timelineNotificationRealDao.insertOrReplace(it) }
+        asNotification(notification, appUuid, strings.value)?.let { timelineNotificationRealDao.insertOrReplace(it) }
     }
 
     internal suspend fun showSimpleNotification(appUuid: Uuid, title: String, body: String) {
         if (!mayShowNotifications(appUuid)) return
-        timelineNotificationRealDao.insertOrReplace(asSimpleNotification(appUuid, title, body))
+        timelineNotificationRealDao.insertOrReplace(asSimpleNotification(appUuid, title, body, strings.value))
     }
 
     private suspend fun mayShowNotifications(appUuid: Uuid): Boolean =
@@ -175,7 +178,7 @@ public class RemoteTimelineEmulator internal constructor(
     }
 }
 
-internal fun asReminder(jsonReminder: TimelineReminderJson, pinUuid: Uuid): TimelineReminder? {
+internal fun asReminder(jsonReminder: TimelineReminderJson, pinUuid: Uuid, strings: LibPebbleStrings): TimelineReminder? {
     val timelineLayout = fromCode(jsonReminder.layout.type)
     if (timelineLayout == null) {
         logger.w { "Unknown layout type: ${jsonReminder.layout.type}" }
@@ -191,16 +194,16 @@ internal fun asReminder(jsonReminder: TimelineReminderJson, pinUuid: Uuid): Time
         }
         actions {
             action(TimelineActionType.Dismiss) {
-                attributes { title { "Dismiss" } }
+                attributes { title { strings.actionDismiss } }
             }
             action(TimelineActionType.OpenPin) {
-                attributes { title { "More" } }
+                attributes { title { strings.actionMore } }
             }
         }
     }
 }
 
-internal fun asPin(jsonPin: TimelinePinJson, appUuid: Uuid, pinUuid: Uuid): TimelinePin? {
+internal fun asPin(jsonPin: TimelinePinJson, appUuid: Uuid, pinUuid: Uuid, strings: LibPebbleStrings): TimelinePin? {
     val timelineLayout = fromCode(jsonPin.layout.type)
     if (timelineLayout == null) {
         logger.w { "Unknown layout type: ${jsonPin.layout.type}" }
@@ -222,7 +225,7 @@ internal fun asPin(jsonPin: TimelinePinJson, appUuid: Uuid, pinUuid: Uuid): Time
         actions {
             applyActionsFrom(jsonPin.actions)
             action(TimelineActionType.Remove) {
-                attributes { title { "Remove" } }
+                attributes { title { strings.actionRemove } }
             }
         }
     }
@@ -232,7 +235,11 @@ internal fun asPin(jsonPin: TimelinePinJson, appUuid: Uuid, pinUuid: Uuid): Time
 internal fun TimelinePinJson.notificationFor(existing: TimelinePin?, updated: TimelinePin): TimelineNotificationJson? =
     if (existing == null) createNotification else updateNotification?.takeIf { existing.content != updated.content }
 
-internal fun asNotification(jsonNotification: TimelineNotificationJson, appUuid: Uuid): TimelineNotification? {
+internal fun asNotification(
+    jsonNotification: TimelineNotificationJson,
+    appUuid: Uuid,
+    strings: LibPebbleStrings = LibPebbleStrings(), // stoandl: the Dismiss action's title
+): TimelineNotification? {
     val timelineLayout = fromCode(jsonNotification.layout.type)
         ?.takeIf { it == TimelineItemLayout.GenericNotification || it == TimelineItemLayout.CommNotification }
     if (timelineLayout == null) {
@@ -249,12 +256,17 @@ internal fun asNotification(jsonNotification: TimelineNotificationJson, appUuid:
         }
         actions {
             applyActionsFrom(jsonNotification.actions)
-            dismiss()
+            dismiss(strings)
         }
     }
 }
 
-internal fun asSimpleNotification(appUuid: Uuid, title: String, body: String): TimelineNotification =
+internal fun asSimpleNotification(
+    appUuid: Uuid,
+    title: String,
+    body: String,
+    strings: LibPebbleStrings = LibPebbleStrings(), // stoandl: the Dismiss action's title
+): TimelineNotification =
     buildTimelineNotification(parentId = appUuid, timestamp = Clock.System.now()) {
         layout = TimelineItemLayout.GenericNotification
         attributes {
@@ -262,7 +274,7 @@ internal fun asSimpleNotification(appUuid: Uuid, title: String, body: String): T
             body { body }
         }
         actions {
-            dismiss()
+            dismiss(strings)
         }
     }
 
@@ -271,9 +283,9 @@ internal fun asSimpleNotification(appUuid: Uuid, title: String, body: String): T
  * app's notification stays on the wrist until the list rotates it out. The phone's notification action handler
  * answers it (no plugin handler is involved), as it does for every other notification.
  */
-private fun ActionsListBuilder.dismiss() {
+private fun ActionsListBuilder.dismiss(strings: LibPebbleStrings) {
     action(TimelineActionType.Dismiss) {
-        attributes { title { "Dismiss" } }
+        attributes { title { strings.actionDismiss } }
     }
 }
 

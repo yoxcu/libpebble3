@@ -7,13 +7,17 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import co.touchlab.kermit.Logger
+import io.rebble.libpebblecommon.LibPebbleStrings
+import io.rebble.libpebblecommon.LibPebbleStringsFlow
 import io.rebble.libpebblecommon.connection.DisplayedNotificationReplyResult
 import io.rebble.libpebblecommon.connection.NotificationApps
 import io.rebble.libpebblecommon.connection.NotificationReplies
 import io.rebble.libpebblecommon.database.entity.BaseAction
 import io.rebble.libpebblecommon.database.entity.MuteState
 import io.rebble.libpebblecommon.io.rebble.libpebblecommon.notification.AndroidPebbleNotificationListenerConnection
+import io.rebble.libpebblecommon.io.rebble.libpebblecommon.notification.LibPebbleNotification
 import io.rebble.libpebblecommon.io.rebble.libpebblecommon.notification.LibPebbleNotificationAction
+import io.rebble.libpebblecommon.io.rebble.libpebblecommon.notification.LibPebbleNotificationAction.SemanticAction
 import io.rebble.libpebblecommon.packets.blobdb.TimelineAttribute
 import io.rebble.libpebblecommon.packets.blobdb.TimelineIcon
 import io.rebble.libpebblecommon.packets.blobdb.TimelineItem
@@ -30,17 +34,18 @@ import kotlin.uuid.Uuid
 internal class AndroidNotificationActionHandler(
     private val notificationListenerConnection: AndroidPebbleNotificationListenerConnection,
     private val notificationApps: NotificationApps,
+    private val strings: LibPebbleStringsFlow,
 ) : PlatformNotificationActionHandler, NotificationReplies {
     companion object {
         private val logger = Logger.withTag(PlatformNotificationActionHandler::class.simpleName!!)
+    }
 
-        private fun errorResponse(): TimelineActionResult {
-            return TimelineActionResult(
-                success = false,
-                icon = TimelineIcon.ResultFailed,
-                title = "Failed"
-            )
-        }
+    private fun errorResponse(): TimelineActionResult {
+        return TimelineActionResult(
+            success = false,
+            icon = TimelineIcon.ResultFailed,
+            title = strings.value.resultFailed
+        )
     }
 
     private val platformActions = mutableMapOf<Uuid, Map<UByte, LibPebbleNotificationAction>>()
@@ -56,12 +61,9 @@ internal class AndroidNotificationActionHandler(
         text: String,
         at: Instant
     ): DisplayedNotificationReplyResult {
-        val notification = displayedItemAt(displayedItems.value, at)
-            ?.let { notificationListenerConnection.getNotification(it) }
+        val notification = displayedNotificationAt(at)
             ?: return DisplayedNotificationReplyResult.NoNotificationDisplayed
-        val replyAction = notification.actions.firstOrNull {
-            it.type == LibPebbleNotificationAction.ActionType.Reply
-        }
+        val replyAction = notification.replyAction()
         val replyInput = replyAction?.remoteInput?.remoteInput
             ?: return DisplayedNotificationReplyResult.NotReplyable
         val fillIntent = Intent()
@@ -74,6 +76,15 @@ internal class AndroidNotificationActionHandler(
             ?: return DisplayedNotificationReplyResult.Failed
         return DisplayedNotificationReplyResult.Sent(title = notification.title)
     }
+
+    override fun canReplyToDisplayedNotification(at: Instant): Boolean =
+        displayedNotificationAt(at)?.replyAction()?.remoteInput?.remoteInput != null
+
+    private fun displayedNotificationAt(at: Instant) =
+        displayedItemAt(displayedItems.value, at)?.let { notificationListenerConnection.getNotification(it) }
+
+    private fun LibPebbleNotification.replyAction() =
+        actions.firstOrNull { it.type == LibPebbleNotificationAction.ActionType.Reply }
 
     //TODO: Set from e.g. notification service
     fun setActionHandlers(itemId: Uuid, actionHandlers: Map<UByte, LibPebbleNotificationAction>) {
@@ -121,7 +132,7 @@ internal class AndroidNotificationActionHandler(
         return TimelineActionResult(
             success = true,
             icon = TimelineIcon.ResultSent,
-            title = "Replied"
+            title = strings.value.resultReplied
         )
     }
 
@@ -131,11 +142,7 @@ internal class AndroidNotificationActionHandler(
             return errorResponse()
         }
         logger.d { "handleGeneric() actionIntent result code: $resultCode" }
-        return TimelineActionResult(
-            success = true,
-            icon = TimelineIcon.GenericConfirmation,
-            title = "Complete"
-        )
+        return notificationAction.genericActionResult(strings.value)
     }
 
     private suspend fun handleDismiss(itemId: Uuid): TimelineActionResult {
@@ -143,7 +150,7 @@ internal class AndroidNotificationActionHandler(
         return TimelineActionResult(
             success = true,
             icon = TimelineIcon.ResultDismissed,
-            title = "Dismissed"
+            title = strings.value.resultDismissed
         )
     }
 
@@ -155,7 +162,7 @@ internal class AndroidNotificationActionHandler(
         return TimelineActionResult(
             success = true,
             icon = TimelineIcon.ResultMute,
-            title = "Muted"
+            title = strings.value.resultMuted
         )
     }
 
@@ -169,7 +176,7 @@ internal class AndroidNotificationActionHandler(
         return TimelineActionResult(
             success = true,
             icon = TimelineIcon.ResultMute,
-            title = "Muted"
+            title = strings.value.resultMuted
         )
     }
 
@@ -231,6 +238,30 @@ internal class AndroidNotificationActionHandler(
                 intent.send(actionContext, 0, fillIntent, callback, null)
             }
         }
+    }
+}
+
+internal fun LibPebbleNotificationAction.genericActionResult(strings: LibPebbleStrings): TimelineActionResult {
+    fun result(icon: TimelineIcon, title: String) = TimelineActionResult(
+        success = true,
+        icon = icon,
+        title = title,
+    )
+
+    return when (semanticAction) {
+        SemanticAction.MarkAsRead -> result(TimelineIcon.NotificationGoogleInbox, strings.resultMarkedRead)
+        SemanticAction.MarkAsUnread -> result(TimelineIcon.GenericEmail, strings.resultMarkedUnread)
+        SemanticAction.Delete -> result(TimelineIcon.ResultDeleted, strings.resultDeleted)
+        SemanticAction.Archive -> result(TimelineIcon.GenericConfirmation, strings.resultArchived)
+        SemanticAction.Mute -> result(TimelineIcon.ResultMute, strings.resultMuted)
+        SemanticAction.Unmute -> result(TimelineIcon.ResultUnmute, strings.resultUnmuted)
+        SemanticAction.ThumbsUp -> result(TimelineIcon.ThumbsUp, strings.resultLiked)
+        // The firmware has no thumbs-down result icon.
+        SemanticAction.ThumbsDown -> result(TimelineIcon.GenericConfirmation, strings.resultDisliked)
+        SemanticAction.Call -> result(TimelineIcon.DuringPhoneCall, strings.resultCalling)
+        // A reply reaching this path had no remote input, so nothing was sent.
+        SemanticAction.Reply -> result(TimelineIcon.GenericConfirmation, strings.resultComplete)
+        SemanticAction.None -> result(TimelineIcon.GenericConfirmation, strings.resultComplete)
     }
 }
 

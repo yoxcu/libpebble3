@@ -20,6 +20,9 @@ import io.rebble.libpebblecommon.connection.endpointmanager.timeline.IosNotifica
 import io.rebble.libpebblecommon.connection.NotificationReplies
 import io.rebble.libpebblecommon.connection.endpointmanager.timeline.PlatformNotificationActionHandler
 import io.rebble.libpebblecommon.contacts.SystemContacts
+import io.rebble.libpebblecommon.chat.ChatPlatform
+import io.rebble.libpebblecommon.chat.IosChatPlatform
+import io.rebble.libpebblecommon.chat.chatSupported
 import io.rebble.libpebblecommon.io.rebble.libpebblecommon.calls.IosLegacyPhoneReceiver
 import io.rebble.libpebblecommon.io.rebble.libpebblecommon.calls.IosSystemCallLog
 import io.rebble.libpebblecommon.io.rebble.libpebblecommon.contacts.IosSystemContacts
@@ -28,6 +31,7 @@ import io.rebble.libpebblecommon.io.rebble.libpebblecommon.util.IosSystemGeoloca
 import io.rebble.libpebblecommon.io.rebble.libpebblecommon.util.OtherPebbleIosApps
 import io.rebble.libpebblecommon.imaging.NoNotificationImages
 import io.rebble.libpebblecommon.imaging.NotificationImageProvider
+import io.rebble.libpebblecommon.music.ITunesAlbumArtLookup
 import io.rebble.libpebblecommon.music.SystemMusicControl
 import io.rebble.libpebblecommon.notification.NotificationAppsSync
 import io.rebble.libpebblecommon.notification.NotificationListenerConnection
@@ -50,7 +54,8 @@ internal actual val platformModule: Module = module {
         PhoneCapabilities(
             CommonPhoneCapabilities + setOf(
                 ProtocolCapsFlag.SupportsNotificationFiltering,
-            )
+                ProtocolCapsFlag.SupportsImageFetch,
+            ) + if (chatSupported()) setOf(ProtocolCapsFlag.SupportsSendTextApp) else emptySet()
         )
     }
     single {
@@ -65,11 +70,13 @@ internal actual val platformModule: Module = module {
     singleOf(::IosCalendarActionHandler) bind PlatformCalendarActionHandler::class
     singleOf(::IosSystemCallLog) bind SystemCallLog::class
     singleOf(::IosSystemCallFilter) bind SystemCallFilter::class
+    singleOf(::ITunesAlbumArtLookup)
     singleOf(::IosSystemMusicControl) bind SystemMusicControl::class
     singleOf(::NoNotificationImages) bind NotificationImageProvider::class
     singleOf(::IosSystemGeolocation) bind SystemGeolocation::class
     singleOf(::OtherPebbleIosApps) bind OtherPebbleApps::class
     singleOf(::IosSystemContacts) bind SystemContacts::class
+    singleOf(::IosChatPlatform) bind ChatPlatform::class
     singleOf(::IosLegacyPhoneReceiver) bind LegacyPhoneReceiver::class
     singleOf(::PhoneBatteryMonitor)
     singleOf(::PhoneSoundPlayer)

@@ -1,5 +1,6 @@
 package io.rebble.libpebblecommon.di
 
+import io.rebble.libpebblecommon.chat.ChatManager
 import co.touchlab.kermit.Logger
 import com.russhwolf.settings.Settings
 import io.rebble.libpebblecommon.BleConfigFlow
@@ -9,6 +10,8 @@ import io.rebble.libpebblecommon.LibPebbleAnalytics
 import io.rebble.libpebblecommon.LibPebbleConfig
 import io.rebble.libpebblecommon.LibPebbleConfigFlow
 import io.rebble.libpebblecommon.LibPebbleConfigHolder
+import io.rebble.libpebblecommon.LibPebbleStrings
+import io.rebble.libpebblecommon.LibPebbleStringsFlow
 import io.rebble.libpebblecommon.NotificationConfigFlow
 import io.rebble.libpebblecommon.RealLibPebbleAnalytics
 import io.rebble.libpebblecommon.WatchConfigFlow
@@ -358,6 +361,7 @@ internal fun initKoin(
     transcriptionProvider: TranscriptionProvider,
     injectedPKJSHttpInterceptors: InjectedPKJSHttpInterceptors,
     pluginOAuthApi: PluginOAuthApi? = null,
+    strings: StateFlow<LibPebbleStrings>,
 ): Koin {
     val koin = LibPebbleKoinContext.koin
     val libPebbleScope = LibPebbleCoroutineScope(CoroutineName("libpebble3"))
@@ -369,6 +373,7 @@ internal fun initKoin(
                 single { LibPebbleConfigHolder(defaultValue = defaultConfig, get(), get()) }
                 single { LibPebbleConfigFlow(get<LibPebbleConfigHolder>().config) }
                 single { WatchConfigFlow(get<LibPebbleConfigHolder>().config) }
+                single { LibPebbleStringsFlow(strings) }
                 single { BleConfigFlow(get<LibPebbleConfigHolder>().config) }
                 single { NotificationConfigFlow(get<LibPebbleConfigHolder>().config) }
 
@@ -403,6 +408,9 @@ internal fun initKoin(
                 single { get<Database>().watchPrefDao() }
                 single { get<Database>().weatherAppDao() }
                 single { get<Database>().appPrefsDao() }
+                single { get<Database>().chatContactDao() }
+                single { get<Database>().chatRepliesDao() }
+                singleOf(::ChatManager)
                 singleOf(::LegacyBtClassicMigrator)
                 singleOf(::RespectDoNotDisturbMigrator)
                 singleOf(::WatchManager) binds arrayOf(WatchConnector::class, Watches::class)
@@ -427,6 +435,7 @@ internal fun initKoin(
                         get(),
                         get(),
                         get(), // lockerPluginLoader
+                        get(),
                         get(),
                         get(),
                         get(),

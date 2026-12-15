@@ -3,6 +3,7 @@ package io.rebble.libpebblecommon.database.entity
 import co.touchlab.kermit.Logger
 import coredev.BlobDatabase
 import coredev.GenerateRoomEntity
+import coredev.SendDeletions
 import io.rebble.libpebblecommon.LibPebbleConfig
 import io.rebble.libpebblecommon.SystemAppIDs.HEALTH_APP_UUID
 import io.rebble.libpebblecommon.SystemAppIDs.QUIET_TIME_TOGGLE_UUID
@@ -58,7 +59,7 @@ public fun watchReceivesWatchPrefs(capabilities: Set<ProtocolCapsFlag>, config: 
     windowBeforeSecs = -1,
     windowAfterSecs = -1,
     onlyInsertAfter = false,
-    sendDeletions = true,
+    sendDeletions = SendDeletions.All,
     manualSync = false,
 )
 internal data class WatchPrefItem(
@@ -1274,6 +1275,16 @@ public enum class NumberWatchPref(
         max = 1439,
         unit = "",
         minFirmware = WatchPrefMinFirmware(4, 42),
+    ),
+    ActivitySummaryMinute(
+        id = "activitySummaryMinute",
+        displayName = "Daily Activity Summary Time",
+        defaultValue = 20L * 60 + 30,
+        type = WatchPrefType.TypeUInt16,
+        min = 0,
+        max = 1439,
+        unit = "",
+        minFirmware = FW_AFTER_4_47, // stoandl: on the settings whitelist from 4.48.0
     ),
     SpeakerVolume(
         id = "speakerVolume",

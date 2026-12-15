@@ -13,7 +13,8 @@ enum class RecordingIntent(internal val key: String, internal val criteria: Stri
     Note(
         "note",
         "A thought, idea, note to self, or piece of information to save as it is, with nothing to answer, " +
-                "act upon from an assistant, or schedule",
+                "act upon from an assistant, or schedule. Never a recording that starts by telling the assistant " +
+                "to do something (text, tell, message, remind, add, set), however the rest of it reads",
     ),
     ToolQuestion(
         "tool_question",
@@ -29,7 +30,7 @@ enum class RecordingIntent(internal val key: String, internal val criteria: Stri
     ),
     Other(
         "other",
-        "Anything else",
+        "An unintelligible, empty or accidental recording with no clear meaning",
     ),
 }
 
@@ -70,7 +71,7 @@ class RecordingIntentClassifier(private val systemOne: SystemOneAgent) {
     companion object {
         private val logger = Logger.withTag("RecordingIntentClassifier")
         internal const val QUESTION = "user_intent"
-        internal const val MIN_CONFIDENCE = 0.55
+        internal const val MIN_CONFIDENCE = 0.33
         private const val INSTRUCTIONS =
             "What is the voice recording in $STATE_RECORDING? " +
                 "$STATE_TOOLS summarises the tools an assistant could use to answer it, and " +

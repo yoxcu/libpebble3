@@ -52,10 +52,13 @@ internal fun parseStepsData(payload: ByteArray, itemSize: UShort): List<HealthDa
         val sampleSize = buffer.getUByte().toInt()
         val recordNum = buffer.getUByte()
 
-        val isNewerVersion = version > VERSION_FW_4_3 && sampleSize >= VERSION_FW_4_3_SAMPLE_SIZE
-        if (!SUPPORTED_STEP_VERSIONS.contains(version) && !isNewerVersion) {
+        val isNewerVersion = version > VERSION_FW_4_3 && version <= MAX_STEP_VERSION &&
+            sampleSize >= VERSION_FW_4_3_SAMPLE_SIZE
+        val headerSize = buffer.readPosition - itemStart
+        val fitsInItem = headerSize + recordNum.toInt() * sampleSize <= itemSize.toInt()
+        if ((!SUPPORTED_STEP_VERSIONS.contains(version) && !isNewerVersion) || !fitsInItem) {
             logger.w {
-                "Unsupported health steps record version=$version, skipping packet $i of $packetCount"
+                "Unsupported health steps record version=$version sampleSize=$sampleSize recordNum=$recordNum, skipping packet $i of $packetCount"
             }
             // Skip to next packet instead of aborting entire payload
             val consumed = buffer.readPosition - itemStart
@@ -269,6 +272,8 @@ private const val VERSION_FW_4_3_SAMPLE_SIZE = 16
 // stoandl: AlgMinuteDLSSample v14 appends spo2_percent and spo2_quality.
 private val VERSION_FW_4_38: UShort = 14u
 private const val VERSION_FW_4_38_SAMPLE_SIZE = 18
+// Firmware static_asserts ALG_DLS_MINUTES_RECORD_VERSION <= 225
+private val MAX_STEP_VERSION: UShort = 225u
 private val SUPPORTED_STEP_VERSIONS = setOf(
     VERSION_FW_3_10_AND_BELOW,
     VERSION_FW_3_11,

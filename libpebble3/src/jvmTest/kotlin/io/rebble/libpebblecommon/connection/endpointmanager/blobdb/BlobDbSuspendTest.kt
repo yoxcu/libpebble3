@@ -6,6 +6,8 @@ import com.russhwolf.settings.PropertiesSettings
 import coredev.BlobDatabase
 import io.rebble.libpebblecommon.LibPebbleConfig
 import io.rebble.libpebblecommon.LibPebbleConfigFlow
+import io.rebble.libpebblecommon.LibPebbleStrings
+import io.rebble.libpebblecommon.LibPebbleStringsFlow
 import io.rebble.libpebblecommon.NotificationConfig
 import io.rebble.libpebblecommon.PacketPriority
 import io.rebble.libpebblecommon.asFlow
@@ -25,7 +27,8 @@ import io.rebble.libpebblecommon.services.FirmwareVersion
 import io.rebble.libpebblecommon.services.blobdb.BlobDBService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -69,7 +72,8 @@ class BlobDbSuspendTest {
 
     @After
     fun tearDown() {
-        scope.cancel()
+        // Wait for the queries in flight: closing the database under a running native prepare crashes the JVM.
+        runBlocking { scope.coroutineContext.job.cancelAndJoin() }
         database.close()
     }
 
@@ -162,6 +166,8 @@ class BlobDbSuspendTest {
                 weatherAppDao = database.weatherAppDao(),
                 appPrefsEntryDao = database.appPrefsDao(),
                 notificationRuleDao = database.notificationRuleDao(),
+                chatContactDao = database.chatContactDao(),
+                chatRepliesDao = database.chatRepliesDao(),
             ),
             timeProvider = time,
             notificationConfigFlow = notificationConfig,
@@ -169,6 +175,7 @@ class BlobDbSuspendTest {
             libPebbleConfigFlow = LibPebbleConfigFlow(MutableStateFlow(LibPebbleConfig())),
             linkActivity = linkActivity,
             notificationCatchUp = NotificationCatchUp(time, notificationConfig),
+            strings = LibPebbleStringsFlow(MutableStateFlow(LibPebbleStrings())),
         ).init(
             watchType = WatchType.EMERY,
             unfaithful = false,

@@ -366,7 +366,7 @@ fun LockerScreen(
             it?.firstOrNull()?.let { file ->
                 val tempAppPath = getTempFilePath(appContext, "sideload-${Uuid.random()}.pbw")
                 SystemFileSystem.sink(tempAppPath).use { sink ->
-                    file.source.use { source ->
+                    file.source().use { source ->
                         source.transferTo(sink)
                     }
                 }
@@ -1433,6 +1433,7 @@ fun AppImage(entry: CommonApp, modifier: Modifier, size: Dp) {
                     SystemApps.Tictoc -> "drawable/tictoc.png"
                     SystemApps.Timeline -> "drawable/timeline.png"
                     SystemApps.Kickstart -> "drawable/kickstart.png"
+                    SystemApps.Chat -> "drawable/chat.png"
                 }
                 Res.getUri(resUri)
             }

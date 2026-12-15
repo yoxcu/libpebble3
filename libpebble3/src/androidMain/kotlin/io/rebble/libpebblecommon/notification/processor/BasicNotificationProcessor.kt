@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.ContactsContract
 import android.service.notification.StatusBarNotification
 import co.touchlab.kermit.Logger
+import io.rebble.libpebblecommon.LibPebbleStringsFlow
 import io.rebble.libpebblecommon.NotificationConfigFlow
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.database.dao.ContactDao
@@ -44,6 +45,7 @@ internal class BasicNotificationProcessor(
     private val contactDao: ContactDao,
     private val vibePatternDao: VibePatternDao,
     private val privateLogger: PrivateLogger,
+    private val strings: LibPebbleStringsFlow,
 ) : NotificationProcessor {
     override suspend fun extractNotification(
         sbn: StatusBarNotification,
@@ -61,6 +63,7 @@ internal class BasicNotificationProcessor(
             channel,
             notificationConfigFlow.value,
             appProperties,
+            strings.value,
         )
         val title = stripBidiIsolates(
             sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)
@@ -91,7 +94,9 @@ internal class BasicNotificationProcessor(
             key = sbn.key,
             title = title,
             body = body,
-            sender = sbn.extractSender(),
+            sender = sbn.extractSender(
+                conversationTitleHasMessageCount = appProperties?.conversationTitleHasMessageCount == true,
+            ),
             icon = icon,
             // Clamp to postTime so messaging apps that set `when` to thread-start time
             // don't get filtered out by BlobDB's `onlyInsertAfter` sync threshold (MOB-7284).

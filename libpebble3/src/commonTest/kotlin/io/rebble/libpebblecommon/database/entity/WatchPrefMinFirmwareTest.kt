@@ -114,7 +114,7 @@ class WatchPrefMinFirmwareTest {
             // PebbleOS main 6f2f323b2: first in the release after v4.47.0 cut from main (see FW_AFTER_4_47)
             "touchEnabled", "touchNavMenuEnabled", "speakerMuted", "dndMuteSpeaker", "speakerVolume",
             "darkMode", "darkModeSchedule", "themeHighlightColor", "legacyAppRenderMode", "notifGroupingRange",
-            "notifStatusBarStyle", "activityInsightsStyle", "vibeScoreHourly", "vibeScoreOnDisconnect",
+            "notifStatusBarStyle", "activityInsightsStyle", "vibeScoreHourly", "vibeScoreOnDisconnect", "activitySummaryMinute",
         ).associateWith { WatchPrefMinFirmware(4, 48) }
         val gated = WatchPref.enumeratePrefs().mapNotNull { p -> p.minFirmware?.let { p.id to it } }.toMap()
         assertEquals(expected, gated)

@@ -9,6 +9,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.rebble.libpebblecommon.LibPebbleConfig
+import io.rebble.libpebblecommon.LibPebbleStrings
+import io.rebble.libpebblecommon.LibPebbleStringsFlow
 import io.rebble.libpebblecommon.WatchConfigFlow
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.di.stub
@@ -124,7 +126,7 @@ class JsEngineTest {
         }) { install(WebSockets) }
         val config = WatchConfigFlow(MutableStateFlow(LibPebbleConfig()))
         val permissions = testPermissions(config)
-        val timeline = RemoteTimelineEmulator(config, Json, stub(), stub(), stub(), permissions)
+        val timeline = RemoteTimelineEmulator(config, Json, stub(), stub(), stub(), permissions, LibPebbleStringsFlow(MutableStateFlow(LibPebbleStrings())))
         val files = FakePluginFileSystem()
         val plugin = JsPlugin(
             pluginUuid = Uuid.random(),

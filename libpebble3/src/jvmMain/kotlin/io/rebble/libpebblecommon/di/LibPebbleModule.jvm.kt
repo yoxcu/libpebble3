@@ -6,6 +6,8 @@ import io.rebble.libpebblecommon.calls.Call
 import io.rebble.libpebblecommon.calls.LegacyPhoneReceiver
 import io.rebble.libpebblecommon.calls.SystemCallFilter
 import io.rebble.libpebblecommon.calls.SystemCallLog
+import io.rebble.libpebblecommon.chat.ChatPlatform
+import io.rebble.libpebblecommon.chat.UnsupportedChatPlatform
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.connection.NotificationReplies
 import io.rebble.libpebblecommon.connection.OtherPebbleApp
@@ -145,6 +147,10 @@ internal actual val platformModule: Module = module {
             override suspend fun getContactImage(lookupKey: String): PebbleBitmap? = null
         }
     }
+
+    // The watch's Chat app (SMS to favourites): chatSupported() is false on the JVM, so nothing asks it
+    // to send. B10 replaces it with a JvmHost parameter.
+    single<ChatPlatform> { UnsupportedChatPlatform }
 
     single<OtherPebbleApps> {
         object : OtherPebbleApps {

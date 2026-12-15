@@ -8,10 +8,14 @@ import io.rebble.libpebblecommon.BleConfig
 import io.rebble.libpebblecommon.BleConfigFlow
 import io.rebble.libpebblecommon.LibPebbleConfig
 import io.rebble.libpebblecommon.LibPebbleConfigFlow
+import io.rebble.libpebblecommon.LibPebbleStrings
+import io.rebble.libpebblecommon.LibPebbleStringsFlow
 import io.rebble.libpebblecommon.NotificationConfig
 import io.rebble.libpebblecommon.NotificationConfigFlow
 import io.rebble.libpebblecommon.WatchConfig
 import io.rebble.libpebblecommon.WatchConfigFlow
+import io.rebble.libpebblecommon.chat.ChatAvailability
+import io.rebble.libpebblecommon.chat.ChatManager
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.connection.ConnectedPebbleDevice
 import io.rebble.libpebblecommon.connection.CreatePlatformIdentifier
@@ -136,6 +140,11 @@ class KoinGraphTest {
             ) < syncStart,
             "NotificationCatchUp must read the host's NotificationConfigFlow",
         )
+
+        // The 1117046d merge's new roots: the watch's Chat app over the JVM's Unsupported platform, and the
+        // watch-side text createJvmLibPebble passes (English, as LibPebble3.create's default).
+        assertEquals(ChatAvailability.Unsupported, koin.get<ChatManager>().chatAvailability.value)
+        assertEquals(LibPebbleStrings(), koin.get<LibPebbleStringsFlow>().value)
 
         // Every root definition. Per-connection ones are resolved through real connection scopes
         // below, and the PKJS JsRunner factory, which needs per-app parameters, after this loop.

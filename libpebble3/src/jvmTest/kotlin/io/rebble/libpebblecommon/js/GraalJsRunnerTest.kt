@@ -9,6 +9,8 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.websocket.WebSockets
 import io.rebble.libpebblecommon.LibPebbleAnalytics
 import io.rebble.libpebblecommon.LibPebbleConfig
+import io.rebble.libpebblecommon.LibPebbleStrings
+import io.rebble.libpebblecommon.LibPebbleStringsFlow
 import io.rebble.libpebblecommon.NotificationConfigFlow
 import io.rebble.libpebblecommon.WatchConfig
 import io.rebble.libpebblecommon.WatchConfigFlow
@@ -142,7 +144,7 @@ class GraalJsRunnerTest {
         val uuid = Uuid.random()
         val permissions = testPermissions(watchConfig, legacy)
         val jsFile = tempDir.resolve("$uuid.js").apply { writeText(appJs) }
-        val remoteTimeline = RemoteTimelineEmulator(watchConfig, Json, stub(), stub(), stub(), permissions)
+        val remoteTimeline = RemoteTimelineEmulator(watchConfig, Json, stub(), stub(), stub(), permissions, LibPebbleStringsFlow(MutableStateFlow(LibPebbleStrings())))
         val watch = fakeWatch(connected = true) as ConnectedPebbleDevice
         val pluginRegistry = PluginRegistry(emptySet(), MapSettings())
         return GraalJsRunner(

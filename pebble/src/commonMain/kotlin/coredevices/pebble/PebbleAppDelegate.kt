@@ -77,6 +77,7 @@ class PebbleAppDelegate(
     private val permissionRequestNotifier: PermissionRequestNotifier,
     private val bundledAppMigration: BundledAppMigration,
     private val languagePackRepository: LanguagePackRepository,
+    private val libPebbleStringsLoader: LibPebbleStringsLoader,
 ) {
     private val logger = Logger.withTag("PebbleAppDelegate")
 
@@ -100,6 +101,7 @@ class PebbleAppDelegate(
         GlobalScope.launch {
             languagePackRepository.init()
         }
+        libPebbleStringsLoader.init()
         GlobalScope.launch {
             appstoreSourceInitializer.initAppstoreSourcesDB()
             weatherLocationDao.insertDefaultWeatherLocationOnce(settings)
@@ -154,6 +156,9 @@ class PebbleAppDelegate(
                         device.runningFwVersion
                     )
                 }
+            }
+            GlobalScope.launch {
+                languagePackRepository.autoUpdate(libPebble.watches)
             }
             GlobalScope.launch {
                 // Ticks so that the auto-update window opening is noticed.

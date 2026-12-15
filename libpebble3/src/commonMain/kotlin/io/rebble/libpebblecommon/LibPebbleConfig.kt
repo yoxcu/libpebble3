@@ -68,6 +68,7 @@ public data class WatchConfig(
     val calendarPins: Boolean = true,
     val calendarReminders: Boolean = true,
     val calendarShowDeclinedEvents: Boolean = false,
+    val calendarPinColors: Boolean = true,
     /**
      * Name of the vibe pattern used for every calendar reminder; the watch's own default when null.
      */
@@ -212,6 +213,8 @@ public data class NotificationConfig(
      * unfaithful watch). See NotificationCatchUp. Read at each connection.
      */
     val missedNotificationCatchUpMs: Long = 0,
+    /** Replies offered by the watch's Chat app. */
+    val chatCannedResponses: List<String> = listOf("What's up?", "On the way!", "Ready?", "I'm here.", "Where are you?"),
 )
 
 internal class NotificationConfigFlow(val flow: StateFlow<LibPebbleConfig>) {

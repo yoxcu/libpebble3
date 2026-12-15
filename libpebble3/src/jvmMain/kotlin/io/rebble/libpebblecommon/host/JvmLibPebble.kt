@@ -1,6 +1,7 @@
 package io.rebble.libpebblecommon.host
 
 import io.rebble.libpebblecommon.LibPebbleConfigHolder
+import io.rebble.libpebblecommon.LibPebbleStrings
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.connection.LibPebble
 import io.rebble.libpebblecommon.connection.WatchConnector
@@ -15,14 +16,16 @@ import io.rebble.libpebblecommon.datalogging.Datalogging
 import io.rebble.libpebblecommon.di.initKoin
 import io.rebble.libpebblecommon.plugin.Plugin
 import io.rebble.libpebblecommon.plugin.PluginRegistry
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.koin.core.Koin
 
 /**
  * Fork (stoandl): builds libpebble3 for a JVM host. Mirrors `LibPebble3.create` (connection/LibPebble.kt;
- * keep in step, FIRMWARE-GAPS §3 runbook step 4) with one change: [JvmHost.config] is written to the
+ * keep in step, FIRMWARE-GAPS §3 runbook step 5) with one change: [JvmHost.config] is written to the
  * persisted holder BEFORE the graph is built, so a value an earlier run left in Java Preferences can
  * never win over the host's (forward PPoG, the LAN developer connection, the catch-up window). After
- * this, `libPebble.config` / `libPebble.updateConfig` are the one source of truth. Nothing is overridden:
+ * this, `libPebble.config` / `libPebble.updateConfig` are the one source of truth. The watch-side text
+ * ([LibPebbleStrings]) is create()'s default, English. Nothing is overridden:
  * the graph is exactly `initKoin`'s (jvmTest gets its hermetic Settings and database from a throwaway
  * `user.home`, set in build.gradle.kts, not from a seam here).
  */
@@ -36,6 +39,8 @@ internal fun createJvmLibPebble(host: JvmHost): JvmLibPebble {
         transcriptionProvider = host.transcription,
         injectedPKJSHttpInterceptors = host.pkjsInterceptors,
         pluginOAuthApi = host.pluginOAuth,
+        // As create()'s default: the watch-side text (action titles, results) in English.
+        strings = MutableStateFlow(LibPebbleStrings()),
     )
     val holder = koin.get<LibPebbleConfigHolder>()
     holder.update(host.config)

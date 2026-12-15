@@ -250,6 +250,7 @@ kotlin {
                 "io/rebble/libpebblecommon/pebblekit/two/DatalogDeliveryTest.kt",      // pebblekit.two (androidMain)
                 "io/rebble/libpebblecommon/plugin/NotificationsPluginTest.kt",         // shadeNotification (androidMain NotificationsPlugin)
                 "io/rebble/libpebblecommon/notification/NotificationDecisionTest.kt",  // decideNotification, LibPebbleNotification
+                "io/rebble/libpebblecommon/connection/endpointmanager/timeline/NotificationActionResultTest.kt", // genericActionResult, LibPebbleNotificationAction (androidMain)
                 // fork twins in src/jvmTest (upstream's cases merged in there)
                 "io/rebble/libpebblecommon/connection/WatchManagerTest.kt",            // AppContext(ContextWrapper) → WatchManagerJvmTest
                 "io/rebble/libpebblecommon/connection/bt/ble/ppog/PPoGTest.kt",        // fork's 30 s forward init timeout → PPoGJvmTest
