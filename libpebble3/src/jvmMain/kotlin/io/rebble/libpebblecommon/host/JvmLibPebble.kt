@@ -2,6 +2,7 @@ package io.rebble.libpebblecommon.host
 
 import io.rebble.libpebblecommon.LibPebbleConfigHolder
 import io.rebble.libpebblecommon.LibPebbleStrings
+import io.rebble.libpebblecommon.chat.JvmChatSupport
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.connection.LibPebble
 import io.rebble.libpebblecommon.connection.WatchConnector
@@ -30,6 +31,8 @@ import org.koin.core.Koin
  * `user.home`, set in build.gradle.kts, not from a seam here).
  */
 internal fun createJvmLibPebble(host: JvmHost): JvmLibPebble {
+    // Read through the chatSupported() actual, which has no graph to ask; LibPebble's construction reads it.
+    JvmChatSupport.supported = host.chatSupported
     val koin = initKoin(
         defaultConfig = host.config,
         webServices = host.webServices,

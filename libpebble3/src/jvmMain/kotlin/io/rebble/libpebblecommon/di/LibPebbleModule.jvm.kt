@@ -7,7 +7,6 @@ import io.rebble.libpebblecommon.calls.LegacyPhoneReceiver
 import io.rebble.libpebblecommon.calls.SystemCallFilter
 import io.rebble.libpebblecommon.calls.SystemCallLog
 import io.rebble.libpebblecommon.chat.ChatPlatform
-import io.rebble.libpebblecommon.chat.UnsupportedChatPlatform
 import io.rebble.libpebblecommon.connection.AppContext
 import io.rebble.libpebblecommon.connection.NotificationReplies
 import io.rebble.libpebblecommon.connection.OtherPebbleApp
@@ -48,7 +47,12 @@ import org.koin.dsl.module
 /** The host's half of the graph (see [JvmHost]): every binding below that needs host state reads it here. */
 private val Scope.host: JvmHost get() = get<AppContext>().host
 
-internal actual val platformModule: Module = module {
+/**
+ * A new module per read, so per graph: Koin keeps a module's single instances in the module's own factories,
+ * and loading the same module object again (a second createJvmLibPebble in one test JVM) would hand the next
+ * graph the first host's services. The daemon builds one graph.
+ */
+internal actual val platformModule: Module get() = module {
     // ---- From the host (JvmHost): its state and policy. Each binding has this one owner. ----
 
     // What the phone claims to the watch in the PhoneAppVersion handshake: capability bits and OS type.
@@ -71,6 +75,9 @@ internal actual val platformModule: Module = module {
     single<SystemGeolocation> { host.geolocation() }
     single { host.phoneBattery() }
     single { host.phoneNetwork() }
+    // The watch's Chat (Send Text) app: the host's SMS sender. Whether the app exists at all is
+    // JvmHost.chatSupported (the chatSupported() actual).
+    single<ChatPlatform> { host.chat() }
     // Find-my-phone: the actual plays through JvmHost.phoneSound.
     singleOf(::PhoneSoundPlayer)
     // The built-in plugins only this platform offers: Music on top of the host's SystemMusicControl.
@@ -147,10 +154,6 @@ internal actual val platformModule: Module = module {
             override suspend fun getContactImage(lookupKey: String): PebbleBitmap? = null
         }
     }
-
-    // The watch's Chat app (SMS to favourites): chatSupported() is false on the JVM, so nothing asks it
-    // to send. B10 replaces it with a JvmHost parameter.
-    single<ChatPlatform> { UnsupportedChatPlatform }
 
     single<OtherPebbleApps> {
         object : OtherPebbleApps {

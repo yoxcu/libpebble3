@@ -4,6 +4,7 @@ import io.rebble.libpebblecommon.LibPebbleConfig
 import io.rebble.libpebblecommon.calendar.SystemCalendar
 import io.rebble.libpebblecommon.calls.SystemCallFilter
 import io.rebble.libpebblecommon.calls.SystemCallLog
+import io.rebble.libpebblecommon.chat.ChatPlatform
 import io.rebble.libpebblecommon.connection.NotificationReplies
 import io.rebble.libpebblecommon.connection.PhoneCapabilities
 import io.rebble.libpebblecommon.connection.PlatformFlags
@@ -53,6 +54,11 @@ internal class JvmHost(
     val platformFlags: PlatformFlags,
     /** PlatformConfig.syncNotificationApps: the per-app list and mute states go to the watch. Restart-scoped. */
     val syncNotificationApps: Boolean,
+    /**
+     * Whether this host sends text messages: the watch's Chat (Send Text) app in the locker and ChatManager's
+     * replies record. The SupportsSendTextApp capability bit is the host's to claim with it. Restart-scoped.
+     */
+    val chatSupported: Boolean,
     // Services
     val notificationSource: () -> NotificationListenerConnection,
     /** One object, bound as both [PlatformNotificationActionHandler] and [NotificationReplies]. */
@@ -66,6 +72,8 @@ internal class JvmHost(
     val geolocation: () -> SystemGeolocation,
     val phoneBattery: () -> PhoneBatteryMonitor,
     val phoneNetwork: () -> PhoneNetworkMonitor,
+    /** Sends the Chat app's messages; `UnsupportedChatPlatform` for a host without [chatSupported]. */
+    val chat: () -> ChatPlatform,
     /** Decodes the watch's voice frames (Speex); upstream's Speex binding has no jvm variant. */
     val audioDecoder: () -> AudioFrameDecoder,
     /** Find-my-phone ringing (PhoneSoundPlayer). */

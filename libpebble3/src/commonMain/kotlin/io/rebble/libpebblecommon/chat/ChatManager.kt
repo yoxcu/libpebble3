@@ -63,7 +63,17 @@ internal class ChatManager(
     override val chatFavourites: Flow<List<ChatContact>> = contactDao.getAllFlow()
 
     fun init() {
-        if (!chatSupported()) return
+        if (!chatSupported()) {
+            // stoandl: a JVM host can stop sending text messages between runs (chatSupported() is restart-scoped):
+            // withdraw the replies record an earlier run left, so the watch drops the app's reply action.
+            scope.launch {
+                if (repliesDao.getEntry(ChatRepliesEntry.KEY) != null) {
+                    repliesDao.markForDeletion(ChatRepliesEntry.KEY)
+                    notificationAppDao.bumpRulesFingerprint(ChatRepliesEntry.MESSAGES_APP_ID)
+                }
+            }
+            return
+        }
         scope.launch {
             contactDao.getAllFlow().map { contacts -> contacts.map { it.id } }.distinctUntilChanged().collect {
                 appPrefsDao.setChatContacts(it)

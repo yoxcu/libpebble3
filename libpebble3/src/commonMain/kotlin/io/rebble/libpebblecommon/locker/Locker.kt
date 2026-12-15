@@ -665,6 +665,11 @@ internal class Locker internal constructor(
                     )
                 }
 
+        // stoandl: a JVM host can stop sending text messages (chatSupported() is its restart-scoped switch), so
+        // the Chat row an earlier run added goes again. System apps never sync to the watch (updateSync).
+        if (!chatSupported() && SystemApps.Chat.uuid in lockerApps) {
+            lockerEntryDao.markForDeletion(SystemApps.Chat.uuid)
+        }
         val syncLimit = config.value.lockerSyncLimitV2
         if (force || lockerApps.isEmpty()) {
             if (systemAppsToInsert.isNotEmpty()) {

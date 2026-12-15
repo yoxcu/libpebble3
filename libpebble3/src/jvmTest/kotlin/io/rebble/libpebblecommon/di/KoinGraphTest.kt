@@ -141,8 +141,8 @@ class KoinGraphTest {
             "NotificationCatchUp must read the host's NotificationConfigFlow",
         )
 
-        // The 1117046d merge's new roots: the watch's Chat app over the JVM's Unsupported platform, and the
-        // watch-side text createJvmLibPebble passes (English, as LibPebble3.create's default).
+        // The 1117046d merge's new roots: the watch's Chat app over the host's platform (testJvmHost's
+        // Unsupported one), and the watch-side text createJvmLibPebble passes (English, as LibPebble3.create's default).
         assertEquals(ChatAvailability.Unsupported, koin.get<ChatManager>().chatAvailability.value)
         assertEquals(LibPebbleStrings(), koin.get<LibPebbleStringsFlow>().value)
 
