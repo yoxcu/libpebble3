@@ -11,6 +11,7 @@ import io.rebble.libpebblecommon.database.entity.QuietTimeSlot
 import io.rebble.libpebblecommon.database.entity.QuietTimeSlotWatchPref
 import io.rebble.libpebblecommon.database.entity.ScheduleWatchPref
 import io.rebble.libpebblecommon.database.entity.WatchPref
+import io.rebble.libpebblecommon.metadata.WatchType
 import io.rebble.libpebblecommon.plugin.ActionDeclaration.Companion.PARAM_INSTANCE_ID
 import io.rebble.libpebblecommon.services.FirmwareVersion
 import kotlinx.coroutines.flow.Flow
@@ -42,12 +43,15 @@ private class FakeWatchPrefs : WatchPrefs {
 }
 
 /** No watch known: every setting is offered and taken. */
-private val NO_WATCH = flowOf<FirmwareVersion?>(null)
+private val NO_WATCH = flowOf<WatchSettingsPlugin.Watch?>(null)
 
-private fun firmware(major: Int, minor: Int) = flowOf<FirmwareVersion?>(
-    FirmwareVersion(
-        stringVersion = "v$major.$minor.0", timestamp = Instant.DISTANT_PAST, major = major, minor = minor,
-        patch = 0, suffix = null, gitHash = "", isRecovery = false, isDualSlot = false, isSlot0 = false,
+private fun firmware(major: Int, minor: Int, platform: WatchType? = null) = flowOf<WatchSettingsPlugin.Watch?>(
+    WatchSettingsPlugin.Watch(
+        FirmwareVersion(
+            stringVersion = "v$major.$minor.0", timestamp = Instant.DISTANT_PAST, major = major, minor = minor,
+            patch = 0, suffix = null, gitHash = "", isRecovery = false, isDualSlot = false, isSlot0 = false,
+        ),
+        platform,
     )
 )
 
@@ -365,5 +369,20 @@ class WatchSettingsPluginTest {
                 args(PARAM_INSTANCE_ID to ScheduleWatchPref.QuietTimeWeekdaySchedule.id, "value" to "23:00-06:00"),
             ).ok
         )
+    }
+
+    @Test
+    fun aSettingTheBoardHasNoUseForIsLeftOutAndRefused() = runTest {
+        val touch = BoolWatchPref.TouchEnabled.id
+        val time2 = WatchSettingsPlugin(FakeWatchPrefs(), firmware(4, 48, WatchType.EMERY))
+        assertTrue(time2.instance(WatchSettingsPlugin.ITEM_SWITCH, touch) != null)
+        val prefs = FakeWatchPrefs()
+        val duo = WatchSettingsPlugin(prefs, firmware(4, 48, WatchType.FLINT))
+        assertNull(duo.instance(WatchSettingsPlugin.ITEM_SWITCH, touch))
+        assertTrue(duo.instance(WatchSettingsPlugin.ITEM_SWITCH, BoolWatchPref.Clock24h.id) != null)
+        val result = duo.invoke(WatchSettingsActions.SET_ON, args(PARAM_INSTANCE_ID to touch, "on" to "false"))
+        assertFalse(result.ok)
+        assertEquals(PluginErrors.INVALID_ARGS, result.code)
+        assertTrue(prefs.written.isEmpty())
     }
 }

@@ -572,7 +572,8 @@ internal val WatchPref<*>.retiredFrom: WatchPrefMinFirmware?
  * CONFIG_APP_SCALING (Pebble Time 2 and Round 2, `pebble/Kconfig`), Dynamic Backlight only with
  * CONFIG_DYNAMIC_BACKLIGHT (not on the Pebble 2 Duo's asterix board), the touch keys only on a PLATFORM_TOUCH
  * board (`Kconfig.emery`, `Kconfig.gabbro`), the accent colour not on a black-and-white display (PBL_BW
- * ignores it, `prefs.c`). [WatchPrefItem.value] sends none of them to another board: a whitelisted key there
+ * ignores it, `prefs.c`), the Timeline Quick View fit for unsupported faces only on the Pebble Time 2
+ * (TIMELINE_PEEK_WATCHFACE_FIT_SUPPORTED: CONFIG_APP_SCALING and CONFIG_PLATFORM_EMERY, `shell/prefs.h`). [WatchPrefItem.value] sends none of them to another board: a whitelisted key there
  * does nothing, one left out of the whitelist is refused ("Rejecting non-whitelisted setting") and stays dirty.
  * Withholding a key that does nothing is harmless, so a board is left out wherever its firmware has no use for it.
  */
@@ -585,6 +586,7 @@ internal val WatchPref<*>.boards: Set<WatchType>?
         BoolWatchPref.QuietTimeTouchBacklight,
         -> TOUCH_BOARDS
         EnumWatchPref.DynamicBacklightMode -> DYNAMIC_BACKLIGHT_BOARDS
+        EnumWatchPref.TimelineQuickViewUnsupportedFaces -> setOf(WatchType.EMERY)
         ColorWatchPref.ThemeHighlightColor -> COLOR_BOARDS
         else -> null
     }

@@ -17,8 +17,10 @@ import io.rebble.libpebblecommon.database.entity.QuietTimeSlotWatchPref
 import io.rebble.libpebblecommon.database.entity.RgbColorWatchPref
 import io.rebble.libpebblecommon.database.entity.ScheduleWatchPref
 import io.rebble.libpebblecommon.database.entity.WatchPref
+import io.rebble.libpebblecommon.database.entity.isReadOn
 import io.rebble.libpebblecommon.database.entity.isTakenBy
 import io.rebble.libpebblecommon.database.entity.retiredFrom
+import io.rebble.libpebblecommon.metadata.WatchType
 import io.rebble.libpebblecommon.plugin.ActionDeclaration.Companion.PARAM_INSTANCE_ID
 import io.rebble.libpebblecommon.services.FirmwareVersion
 import io.rebble.libpebblecommon.timeline.TimelineColor
@@ -66,16 +68,24 @@ private fun WatchPref<*>.kind(): SettingKind = when (this) {
  * and the quick-launch buttons, which read as the uuid of the app they open, empty when nothing
  * is on them. Debug settings are left out: they are hidden in the app too.
  *
- * Fork (stoandl): so is a setting the watch's firmware ([firmware]: the connected watch's, else the most recently
- * connected one's) no longer takes from a phone (`retiredFrom`: the weekday and weekend Quiet Time keys from
- * PebbleOS 4.42, which the schedules `qtSchedule0` to `qtSchedule4` replace), and a write of one is refused:
- * the send gate would hold it back for good.
+ * Fork (stoandl): so is a setting the watch ([watch]: the connected one, else the most recently connected one)
+ * doesn't take from a phone: one its firmware no longer takes (`retiredFrom`: the weekday and weekend Quiet Time
+ * keys from PebbleOS 4.42, which the schedules `qtSchedule0` to `qtSchedule4` replace) or its board has no use
+ * for (`boards`: the touch keys on a Pebble 2 Duo). A write of one is refused: the send gate would hold it back
+ * for good.
  */
 internal class WatchSettingsPlugin(
     private val watchPrefs: WatchPrefs,
-    private val firmware: Flow<FirmwareVersion?>,
+    private val watch: Flow<Watch?>,
 ) : NativePlugin {
-    constructor(watchPrefs: WatchPrefs, watches: Watches) : this(watchPrefs, watches.watches.map { it.lastKnownFirmware() })
+    constructor(watchPrefs: WatchPrefs, watches: Watches) : this(watchPrefs, watches.watches.map { it.lastKnownWatch() })
+
+    /** Fork (stoandl): what the gates judge a setting by; a null field is unknown and gates nothing. */
+    internal data class Watch(val firmware: FirmwareVersion?, val platform: WatchType?) {
+        /** Whether this watch takes [pref] from a phone: its firmware ([isTakenBy]) and its board ([isReadOn]). */
+        fun takes(pref: WatchPref<*>): Boolean =
+            (firmware == null || pref.isTakenBy(firmware)) && (platform == null || pref.isReadOn(platform))
+    }
 
     override val pluginUuid: Uuid = BuiltInPlugins.WATCH_SETTINGS
     override val name: String = "Watch Settings"
@@ -136,18 +146,27 @@ internal class WatchSettingsPlugin(
     ): Flow<SourceEnvelope> {
         val kind = SettingKind.entries.firstOrNull { it.item == item }
         if (category != CATEGORY || kind == null) return emptyFlow()
-        return combine(watchPrefs.watchPrefs, firmware) { prefs, firmware -> toEnvelope(prefs, kind, firmware) }
+        return combine(watchPrefs.watchPrefs, watch) { prefs, watch -> toEnvelope(prefs, kind, watch) }
     }
 
     override suspend fun invoke(action: String, args: JsonObject): ActionResult {
         val id = args[PARAM_INSTANCE_ID]?.jsonPrimitive?.content
         val preference = settings().firstOrNull { it.pref.id == id }
             ?: return ActionResult.error(PluginErrors.INVALID_ARGS, "no setting called '$id'")
-        if (firmware.first()?.let { preference.pref.isTakenBy(it) } == false) {
+        val watch = watch.first()
+        val firmware = watch?.firmware
+        val platform = watch?.platform
+        if (firmware != null && !preference.pref.isTakenBy(firmware)) {
             return ActionResult.error(
                 PluginErrors.INVALID_ARGS,
                 "the watch has Quiet Time schedules (PebbleOS ${preference.pref.retiredFrom} or later), " +
                     "${preference.pref.displayName} only mirrors them; set qtSchedule0 to qtSchedule4 instead",
+            )
+        }
+        if (platform != null && !preference.pref.isReadOn(platform)) {
+            return ActionResult.error(
+                PluginErrors.INVALID_ARGS,
+                "a ${platform.codename} watch has no setting ${preference.pref.displayName}",
             )
         }
         return when (action) {
@@ -168,11 +187,11 @@ internal class WatchSettingsPlugin(
     private suspend fun settings() =
         watchPrefs.watchPrefs.first().filterNot { it.pref.isDebugSetting }
 
-    private fun toEnvelope(prefs: List<WatchPreference<*>>, kind: SettingKind, firmware: FirmwareVersion?) = SourceEnvelope(
+    private fun toEnvelope(prefs: List<WatchPreference<*>>, kind: SettingKind, watch: Watch?) = SourceEnvelope(
         pluginUuid = pluginUuid.toString(),
         instances = prefs
             .filterNot { it.pref.isDebugSetting }
-            .filter { firmware == null || it.pref.isTakenBy(firmware) }
+            .filter { watch == null || watch.takes(it.pref) }
             .filter { it.pref.kind() == kind }
             .map { preference ->
                 SourceInstance(
@@ -322,16 +341,19 @@ internal class WatchSettingsPlugin(
     }
 
     companion object {
-        /** Fork (stoandl): the connected watch's firmware, else the most recently connected one's; null when no
-         *  watch is known. */
-        private fun List<io.rebble.libpebblecommon.connection.PebbleDevice>.lastKnownFirmware(): FirmwareVersion? =
-            filterIsInstance<ConnectedPebbleDevice>().firstOrNull()?.watchInfo?.runningFwVersion
-                ?: filterIsInstance<KnownPebbleDevice>().maxByOrNull { it.lastConnected }?.runningFwVersion?.let {
-                    FirmwareVersion.from(
-                        it, isRecovery = false, gitHash = "", timestamp = Instant.DISTANT_PAST,
-                        isDualSlot = false, isSlot0 = false,
-                    )
-                }
+        /** Fork (stoandl): the connected watch's firmware and board, else the most recently connected one's; null
+         *  when no watch is known. */
+        private fun List<io.rebble.libpebblecommon.connection.PebbleDevice>.lastKnownWatch(): Watch? {
+            filterIsInstance<ConnectedPebbleDevice>().firstOrNull()?.watchInfo?.let {
+                return Watch(it.runningFwVersion, it.platform.watchType)
+            }
+            val known = filterIsInstance<KnownPebbleDevice>().maxByOrNull { it.lastConnected } ?: return null
+            val firmware = FirmwareVersion.from(
+                known.runningFwVersion, isRecovery = false, gitHash = "", timestamp = Instant.DISTANT_PAST,
+                isDualSlot = false, isSlot0 = false,
+            )
+            return Watch(firmware, known.watchType.watchType)
+        }
 
         const val CATEGORY: String = "watch"
         const val ITEM_SWITCH: String = "switch_setting"

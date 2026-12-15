@@ -61,6 +61,14 @@ class WatchPrefBoardGateTest {
     }
 
     @Test
+    fun watchfaceFitGoesOnlyToTheTime2() {
+        val fit = item(EnumWatchPref.TimelineQuickViewUnsupportedFaces, TimelinePeekFaceMode.ShiftUp.code.toString())
+        assertNull(fit.value(params(WatchType.GABBRO)))
+        assertNull(fit.value(params(WatchType.FLINT)))
+        assertContentEquals(ubyteArrayOf(TimelinePeekFaceMode.ShiftUp.code), fit.value(params(WatchType.EMERY)))
+    }
+
+    @Test
     fun theTable() {
         val touch = setOf(WatchType.EMERY, WatchType.GABBRO)
         val expected = mapOf(
@@ -70,6 +78,7 @@ class WatchPrefBoardGateTest {
             "lightTouch" to touch,
             "dndTouchBacklight" to touch,
             "lightDynamicMode" to WatchType.entries.toSet() - WatchType.FLINT,
+            "timelineQuickViewWatchfaceFit" to setOf(WatchType.EMERY),
             "themeHighlightColor" to setOf(WatchType.BASALT, WatchType.CHALK, WatchType.EMERY, WatchType.GABBRO),
         )
         val gated = WatchPref.enumeratePrefs().mapNotNull { p -> p.boards?.let { p.id to it } }.toMap()
