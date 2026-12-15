@@ -1347,8 +1347,8 @@ public enum class NumberWatchPref(
 
 public data class RgbColorPreset internal constructor(val rgb: UInt, val displayName: String)
 
-// LED_WARM_WHITE in pebble-firmware:src/fw/drivers/led_controller.h — also the firmware
-// backlight default on color-backlight boards.
+// BACKLIGHT_COLOR_WARM_WHITE in PebbleOS include/pbl/drivers/backlight.h (v4.48; LED_WARM_WHITE in
+// led_controller.h before) — also the firmware backlight default on color-backlight boards.
 private val LED_WARM_WHITE_RGB: UInt = 0x00FFBFA2u
 
 // Quick-pick presets shown above the RGB color picker. The wire value is a free-form 24-bit
