@@ -56,6 +56,14 @@ class EnumWatchPrefUnknownCodeTest {
     }
 
     @Test
+    fun theStatusBarStylesOf4_48AreKnown() {
+        val statusBar = EnumWatchPref.NotificationStatusBar
+        assertEquals(NotificationStatusBarStyle.BiggerBolder, statusBar.decodeValue("3"))
+        assertEquals(NotificationStatusBarStyle.Huge, statusBar.decodeValue("4"))
+        assertEquals(UnknownWatchPrefEnum(5u), statusBar.decodeValue("5"))
+    }
+
+    @Test
     fun theWatchsByteSurvivesARoundTrip() {
         val write = DbWrite(
             token = 1.toUShort(),

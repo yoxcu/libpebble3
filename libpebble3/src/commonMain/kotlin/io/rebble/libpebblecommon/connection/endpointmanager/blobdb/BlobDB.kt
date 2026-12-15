@@ -122,8 +122,12 @@ internal data class DevicesWhichHaveSyncedSettings(val identifiers: Set<String>)
  * learns keys a watch may already hold, and a watch synced below it is asked for a full sync once more.
  */
 internal object WatchPrefsSchema {
-    /** 1: the Quiet Time schedule slots of PebbleOS 4.42 (`qtSchedule0` to `qtSchedule4`). */
-    const val CURRENT: Int = 1
+    /**
+     * 1: the Quiet Time schedule slots of PebbleOS 4.42 (`qtSchedule0` to `qtSchedule4`).
+     * 2: `activitySummaryMinute`, 4.48 — best effort: only a value another phone app wrote can be recovered, and a
+     * watch resynced on 4.47 isn't asked again after updating.
+     */
+    const val CURRENT: Int = 2
     private const val PREF_KEY_PREFIX = "watchPrefsSchema."
 
     fun stored(settings: Settings, identifier: String): Int = settings.getInt(PREF_KEY_PREFIX + identifier, 0)

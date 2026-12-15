@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -111,7 +112,7 @@ class WatchPrefMinFirmwareTest {
             "notifDismissalSync" to WatchPrefMinFirmware(4, 46),
         ) + listOf("qtSchedule0", "qtSchedule1", "qtSchedule2", "qtSchedule3", "qtSchedule4")
             .associateWith { WatchPrefMinFirmware(4, 42) } + listOf(
-            // PebbleOS main 6f2f323b2: first in the release after v4.47.0 cut from main (see FW_AFTER_4_47)
+            // PebbleOS 6f2f323b2, e8f13512e and 074ec30bb: first whitelisted by tag v4.48.0 (see FW_4_48)
             "touchEnabled", "touchNavMenuEnabled", "speakerMuted", "dndMuteSpeaker", "speakerVolume",
             "darkMode", "darkModeSchedule", "themeHighlightColor", "legacyAppRenderMode", "notifGroupingRange",
             "notifStatusBarStyle", "activityInsightsStyle", "vibeScoreHourly", "vibeScoreOnDisconnect", "activitySummaryMinute",
@@ -137,6 +138,19 @@ class WatchPrefMinFirmwareTest {
         val touch = item(BoolWatchPref.TouchEnabled, "1")
         assertNull(touch.value(params("v4.47.3")))
         assertNotNull(touch.value(params("v4.48.0")))
+    }
+
+    @Test
+    fun activitySummaryMinuteWaitsFor4_48() {
+        val pref = NumberWatchPref.ActivitySummaryMinute
+        assertSame(pref, WatchPref.from("activitySummaryMinute"))
+        assertEquals(20L * 60 + 30, pref.defaultValue)
+        val summary = item(pref, "1230")
+        assertNull(summary.value(params("v4.47.3")))
+        assertContentEquals(ubyteArrayOf(0xCEu, 0x04u), summary.value(params("v4.48.0")))
+        // The firmware refuses a minute of 1440 or more (prefs.c), and so does the pref's range.
+        assertEquals(0..1439, pref.min..pref.max)
+        assertFalse(1440 in pref.min..pref.max)
     }
 
     @Test

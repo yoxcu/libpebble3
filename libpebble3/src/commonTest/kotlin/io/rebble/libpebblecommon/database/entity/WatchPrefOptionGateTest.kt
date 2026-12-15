@@ -66,4 +66,14 @@ class WatchPrefOptionGateTest {
         assertNull(EnumWatchPref.MenuScrollVibe.optionMinFirmware(1u))
         assertNull(EnumWatchPref.Temperature.optionMinFirmware(2u))
     }
+
+    @Test
+    fun theBiggerStatusBarsShipWithTheKey() {
+        val statusBar = EnumWatchPref.NotificationStatusBar
+        assertNull(statusBar.optionMinFirmware(NotificationStatusBarStyle.BiggerBolder.code))
+        assertNull(statusBar.optionMinFirmware(NotificationStatusBarStyle.Huge.code))
+        val huge = item(statusBar, NotificationStatusBarStyle.Huge.code.toString())
+        assertContentEquals(ubyteArrayOf(4u), huge.value(params("v4.48.0")))
+        assertNull(huge.value(params("v4.47.3")), "the key itself waits for 4.48")
+    }
 }

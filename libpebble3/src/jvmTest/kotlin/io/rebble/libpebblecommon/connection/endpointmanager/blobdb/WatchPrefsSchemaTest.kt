@@ -29,6 +29,12 @@ class WatchPrefsSchemaTest {
     }
 
     @Test
+    fun aWatchSyncedBeforeActivitySummaryMinuteIsAskedOnce() {
+        assertEquals(2, WatchPrefsSchema.CURRENT)
+        assertTrue(WatchPrefsSchema.needsFullSync(unfaithful = false, previouslySynced = true, storedSchema = 1))
+    }
+
+    @Test
     fun aWipedOrNewWatchIsAlwaysAsked() {
         WatchPrefsSchema.markCurrent(settings, watch)
         val now = WatchPrefsSchema.stored(settings, watch)

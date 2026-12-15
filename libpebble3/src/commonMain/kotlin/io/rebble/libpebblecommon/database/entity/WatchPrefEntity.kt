@@ -501,12 +501,12 @@ internal data class WatchPrefMinFirmware(val major: Int, val minor: Int, val pat
 }
 
 /**
- * Fork (stoandl): the release after v4.47.0 cut from PebbleOS main, the first to whitelist the keys of
- * 6f2f323b2 (touch, theme, speaker, dark mode, grouping, status bar, insights style, hourly and
- * disconnect vibes). v4.47.1 to v4.47.3 are maintenance releases off main without them. Re-check when
- * that release is tagged.
+ * Fork (stoandl): PebbleOS v4.48.0, the first tag to whitelist the keys of 6f2f323b2, e8f13512e and 074ec30bb
+ * (touch, theme, speaker, dark mode, grouping, status bar, insights style and summary time, hourly and
+ * disconnect vibes). v4.47.1 to v4.47.3 lack them. `legacyAppRenderMode` is whitelisted only on a build with
+ * CONFIG_APP_SCALING.
  */
-private val FW_AFTER_4_47 = WatchPrefMinFirmware(4, 48)
+private val FW_4_48 = WatchPrefMinFirmware(4, 48)
 
 public sealed interface WatchPref<T> {
     public val id: String
@@ -612,10 +612,10 @@ public enum class BoolWatchPref(
     MusicShowVolumeControls("musicShowVolumeControls", "Show Volume Controls", true),
     MusicShowProgressBar("musicShowProgressBar", "Show Progress Bar", true),
     MusicShowAlbumArt("musicShowAlbumArt", "Show Album Art", false, minFirmware = WatchPrefMinFirmware(4, 34)),
-    TouchEnabled("touchEnabled", "Touch", true, minFirmware = FW_AFTER_4_47),
-    TouchNavigationMenu("touchNavMenuEnabled", "Touch Navigation", true, minFirmware = FW_AFTER_4_47),
-    SpeakerMuted("speakerMuted", "Mute Speaker", false, minFirmware = FW_AFTER_4_47),
-    QuietTimeMuteSpeaker("dndMuteSpeaker", "Quiet Time - Mute Speaker", false, minFirmware = FW_AFTER_4_47),
+    TouchEnabled("touchEnabled", "Touch", true, minFirmware = FW_4_48),
+    TouchNavigationMenu("touchNavMenuEnabled", "Touch Navigation", true, minFirmware = FW_4_48),
+    SpeakerMuted("speakerMuted", "Mute Speaker", false, minFirmware = FW_4_48),
+    QuietTimeMuteSpeaker("dndMuteSpeaker", "Quiet Time - Mute Speaker", false, minFirmware = FW_4_48),
     ;
 
     override val type: WatchPrefType = WatchPrefType.TypeBoolean
@@ -677,7 +677,7 @@ public enum class ScheduleWatchPref(
         "darkModeSchedule",
         "Dark Mode - Schedule",
         QuietTimeSchedule(19, 0, 7, 0),
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     ;
 
@@ -895,7 +895,7 @@ internal enum class MotionSensitivityLevel(override val code: UByte, override va
 }
 
 // Codes are the percent intensity values the firmware UI exposes; see
-// pebble-firmware:src/fw/apps/system/settings/display.c (s_intensity_values/s_intensity_labels).
+// pebble-firmware:pebble/apps/system/settings/display.c (s_intensity_values/s_intensity_labels).
 internal enum class BacklightIntensityLevel(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Low(10u, "Low"),
     Medium(25u, "Medium"),
@@ -903,28 +903,28 @@ internal enum class BacklightIntensityLevel(override val code: UByte, override v
     Blinding(100u, "Blinding"),
 }
 
-// Matches BacklightTouchWake in pebble-firmware:src/fw/shell/prefs.h.
+// Matches BacklightTouchWake in pebble-firmware:pebble/shell/prefs.h.
 internal enum class BacklightTouchWakeMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     DoubleTap(0u, "Double Tap"),
     Tap(1u, "Tap"),
     Off(2u, "Off"),
 }
 
-// Matches DarkMode in pebble-firmware:src/fw/shell/prefs.h.
+// Matches DarkMode in pebble-firmware:pebble/shell/prefs.h.
 public enum class DarkModeSetting(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Off(0u, "Off"),
     On(1u, "On"),
     Scheduled(2u, "Schedule"),
 }
 
-// Matches LegacyAppRenderMode in pebble-firmware:src/fw/shell/prefs.h.
+// Matches LegacyAppRenderMode in pebble-firmware:pebble/shell/prefs.h.
 internal enum class LegacyAppRenderMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Centered(0u, "Centered"),
     ScaledNearest(1u, "Scaled (Nearest)"),
     ScaledBilinear(2u, "Scaled (Bilinear)"),
 }
 
-// Matches NotificationGroupingRange in pebble-firmware:include/pbl/services/notifications/alerts_preferences_private.h.
+// Matches NotificationGroupingRange in pebble-firmware:pebble/include/pebble/services/notifications/alerts_preferences_private.h.
 internal enum class NotificationGroupingRange(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Never(0u, "Never"),
     OneDay(1u, "1 Day"),
@@ -932,14 +932,16 @@ internal enum class NotificationGroupingRange(override val code: UByte, override
     All(3u, "All"),
 }
 
-// Matches NotificationStatusBarStyle in pebble-firmware:include/pbl/services/notifications/alerts_preferences_private.h.
+// Matches NotificationStatusBarStyle in pebble-firmware:pebble/include/pebble/services/notifications/alerts_preferences_private.h.
 internal enum class NotificationStatusBarStyle(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Default(0u, "Default"),
     Bold(1u, "Bold"),
     BigBold(2u, "Big & Bold"),
+    BiggerBolder(3u, "Bigger & Bolder"), // stoandl: PebbleOS d95fe457a (v4.48.0)
+    Huge(4u, "Huge"), // stoandl: PebbleOS d95fe457a (v4.48.0)
 }
 
-// Matches BacklightDynamicMode in pebble-firmware:src/fw/shell/prefs.h. Off disables dynamic
+// Matches BacklightDynamicMode in pebble-firmware:pebble/shell/prefs.h. Off disables dynamic
 // scaling; the other modes select how bright the environment must get before the backlight
 // ramps to max intensity (Bright ramps up earliest, Dim latest).
 internal enum class BacklightDynamicMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
@@ -949,7 +951,7 @@ internal enum class BacklightDynamicMode(override val code: UByte, override val 
     Dim(3u, "Dim"),
 }
 
-// Matches BacklightPreset in pebble-firmware:src/fw/shell/prefs.h. Each preset bundles the
+// Matches BacklightPreset in pebble-firmware:pebble/shell/prefs.h. Each preset bundles the
 // ambient sensor, dynamic mode, intensity and timeout settings; Advanced leaves them to be set
 // individually.
 public enum class BacklightPresetMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
@@ -960,7 +962,7 @@ public enum class BacklightPresetMode(override val code: UByte, override val dis
 }
 
 // How the Timeline Quick View peek is drawn on watchfaces that don't support it. Codes match
-// TimelinePeekUnsupportedFaceMode in pebble-firmware:fw/shell/prefs.h. Only watch models with
+// TimelinePeekUnsupportedFaceMode in pebble-firmware:pebble/shell/prefs.h. Only watch models with
 // TIMELINE_PEEK_WATCHFACE_FIT_SUPPORTED honour this; others discard the synced value.
 internal enum class TimelinePeekFaceMode(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Overlay(0u, "Overlay"),
@@ -970,7 +972,7 @@ internal enum class TimelinePeekFaceMode(override val code: UByte, override val 
 
 // stoandl: upstream b117d9a4 dropped this pref with multi-pack firmware; one-pack firmware (4.28 until
 // SupportsMultipleLanguagePacks) still reads it, and nothing else switches such a watch back to English.
-// Codes MUST match the ShellLanguage enum in pebble-firmware:fw/shell/prefs.h. "Custom" (0) means
+// Codes MUST match the ShellLanguage enum in pebble-firmware:pebble/shell/prefs.h. "Custom" (0) means
 // the watch uses whatever language pack was uploaded via PutBytes (see LanguagePackInstaller).
 internal enum class WatchLanguage(override val code: UByte, override val displayName: String) : WatchPrefEnum {
     Custom(0u, "Custom (Language Pack)"),
@@ -1090,11 +1092,11 @@ public enum class EnumWatchPref(
     ),
     VibeScoreHourly(
         "vibeScoreHourly", "Vibration - Hourly Notice", VibeScore.Disabled, HOURLY_DISCONNECT_VIBE_SCORES,
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     VibeScoreOnDisconnect(
         "vibeScoreOnDisconnect", "Vibration - On Disconnect", VibeScore.Disabled, HOURLY_DISCONNECT_VIBE_SCORES,
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     MenuScrollVibe(
         "menuScrollVibeBehavior", "Menu Scrolling - Vibration", MenuScrollVibeBehaviour.NoVibe,
@@ -1158,35 +1160,35 @@ public enum class EnumWatchPref(
         displayName = "Dark Mode",
         defaultValue = DarkModeSetting.Off,
         options = DarkModeSetting.entries,
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     LegacyAppDisplay(
         id = "legacyAppRenderMode",
         displayName = "Legacy App Display",
         defaultValue = LegacyAppRenderMode.ScaledNearest,
         options = LegacyAppRenderMode.entries,
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     NotificationGrouping(
         id = "notifGroupingRange",
         displayName = "Group by Sender",
         defaultValue = NotificationGroupingRange.Never,
         options = NotificationGroupingRange.entries,
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     NotificationStatusBar(
         id = "notifStatusBarStyle",
         displayName = "Notification Status Bar",
         defaultValue = NotificationStatusBarStyle.Default,
         options = NotificationStatusBarStyle.entries,
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     InsightsStyle(
         id = "activityInsightsStyle",
         displayName = "Insights Style",
         defaultValue = ActivityInsightsStyle.Standard,
         options = ActivityInsightsStyle.entries,
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     // stoandl: see WatchLanguage.
     Language(
@@ -1284,7 +1286,7 @@ public enum class NumberWatchPref(
         min = 0,
         max = 1439,
         unit = "",
-        minFirmware = FW_AFTER_4_47, // stoandl: on the settings whitelist from 4.48.0
+        minFirmware = FW_4_48, // stoandl: on the settings whitelist from 4.48.0
     ),
     SpeakerVolume(
         id = "speakerVolume",
@@ -1294,7 +1296,7 @@ public enum class NumberWatchPref(
         min = 0,
         max = 100,
         unit = "%",
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     ;
 
@@ -1412,7 +1414,7 @@ public enum class ColorWatchPref(
             TimelineColor.ShockingPink,
             TimelineColor.BrilliantRose,
         ),
-        minFirmware = FW_AFTER_4_47,
+        minFirmware = FW_4_48,
     ),
     ;
 
