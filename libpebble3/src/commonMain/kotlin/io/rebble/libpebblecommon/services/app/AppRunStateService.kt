@@ -1,5 +1,6 @@
 package io.rebble.libpebblecommon.services.app
 
+import co.touchlab.kermit.Logger
 import io.rebble.libpebblecommon.connection.ConnectedPebble
 import io.rebble.libpebblecommon.connection.PebbleProtocolHandler
 import io.rebble.libpebblecommon.di.ConnectionCoroutineScope
@@ -11,7 +12,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
+
+internal val LAUNCH_ACK_TIMEOUT = 10.seconds
 
 internal class AppRunStateService(
     private val protocolHandler: PebbleProtocolHandler,
@@ -24,10 +29,13 @@ internal class AppRunStateService(
     private val _previousApp = MutableStateFlow<Uuid?>(null)
     override val previousApp: StateFlow<Uuid?> = _previousApp
     private var lastStarted: Uuid? = null
+    private val logger = Logger.withTag("AppRunStateService")
 
     override suspend fun launchApp(uuid: Uuid) {
         protocolHandler.send(AppRunStateMessage.AppRunStateStart(uuid))
-        runningApp.first { it == uuid }
+        // stoandl: bounded wait; some relaunches (a system face on an aplite) are never acked
+        withTimeoutOrNull(LAUNCH_ACK_TIMEOUT) { runningApp.first { it == uuid } }
+            ?: logger.w { "No AppRunStateStart for $uuid" }
     }
 
     override suspend fun stopApp(uuid: Uuid) {
