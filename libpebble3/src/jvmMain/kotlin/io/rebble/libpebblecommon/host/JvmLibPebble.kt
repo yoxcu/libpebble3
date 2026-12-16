@@ -15,9 +15,12 @@ import io.rebble.libpebblecommon.database.dao.TimelineNotificationRealDao
 import io.rebble.libpebblecommon.database.dao.VibePatternDao
 import io.rebble.libpebblecommon.datalogging.Datalogging
 import io.rebble.libpebblecommon.di.initKoin
+import io.rebble.libpebblecommon.locker.Locker
 import io.rebble.libpebblecommon.plugin.Plugin
 import io.rebble.libpebblecommon.plugin.PluginRegistry
+import io.rebble.libpebblecommon.web.LockerEntry
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.io.files.Path
 import org.koin.core.Koin
 
 /**
@@ -72,6 +75,11 @@ internal class JvmLibPebble(private val koin: Koin, val libPebble: LibPebble) {
     val vibePatterns: VibePatternDao by lazy { koin.get() }
 
     private val pluginRegistry: PluginRegistry by lazy { koin.get() }
+    private val locker: Locker by lazy { koin.get() }
+
+    /** StoreInstall: a store app as a real locker entry, its pbw already downloaded by the host. */
+    suspend fun installStoreApp(entry: LockerEntry, pbw: Path, loadOnWatch: Boolean): Boolean =
+        locker.installStoreApp(entry, pbw, loadOnWatch)
 
     /**
      * The plugins served now, as instances (none while `WatchConfig.enablePlugins` is off): upstream's

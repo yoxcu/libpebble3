@@ -6,6 +6,7 @@ import io.rebble.libpebblecommon.chat.JvmChatSupport
 import io.rebble.libpebblecommon.chat.UnsupportedChatPlatform
 import io.rebble.libpebblecommon.connection.PhoneCapabilities
 import io.rebble.libpebblecommon.connection.PlatformFlags
+import io.rebble.libpebblecommon.connection.WebServices
 import io.rebble.libpebblecommon.di.CommonPhoneCapabilities
 import io.rebble.libpebblecommon.di.stub
 import io.rebble.libpebblecommon.imaging.NoNotificationImages
@@ -35,9 +36,10 @@ internal fun testJvmHost(
     timeChanged: () -> TimeChanged = { stub() },
     chatSupported: Boolean = false,
     chat: () -> ChatPlatform = { UnsupportedChatPlatform },
+    webServices: WebServices = stub(),
 ): JvmHost = JvmHost(
     config = config,
-    webServices = stub(),
+    webServices = webServices,
     tokenProvider = stub(),
     proxyTokenProvider = MutableStateFlow(null),
     transcription = stub(),

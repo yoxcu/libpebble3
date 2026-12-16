@@ -112,6 +112,11 @@ public data class WatchConfig(
      * upstream's behaviour.
      */
     val enablePlugins: Boolean = true,
+    /**
+     * stoandl: the hosts a locker app's pbw may be downloaded from (StaticLockerPBWCache.handleCacheMiss),
+     * https only, every redirect hop included. null: any host (upstream's behaviour); empty: none.
+     */
+    val pbwDownloadHosts: List<String>? = null,
     val permissionPolicy: PermissionPolicy = PermissionPolicy.AskIfExfiltrating,
     /** When false, legacy apps keep what they had before permissions (see `isLegacyImplicit`). */
     val askLegacyAppsForPermissions: Boolean = false,

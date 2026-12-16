@@ -7,6 +7,10 @@ import com.russhwolf.settings.set
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.CancellationException
@@ -37,6 +41,8 @@ import io.rebble.libpebblecommon.disk.pbw.encodedPluginManifest
 import io.rebble.libpebblecommon.disk.pbw.hasWatchappBuild
 import io.rebble.libpebblecommon.disk.pbw.toLockerEntry
 import io.rebble.libpebblecommon.js.PKJSApp
+import io.rebble.libpebblecommon.js.RedirectDeniedException
+import io.rebble.libpebblecommon.js.requestCheckingRedirects
 import io.rebble.libpebblecommon.js.createJSSettings
 import io.rebble.libpebblecommon.metadata.WatchType
 import io.rebble.libpebblecommon.permissions.AppPermissionStatus
@@ -558,6 +564,84 @@ internal class Locker internal constructor(
         }
     }
 
+    // ---- stoandl: store installs (begin) ----
+    /**
+     * stoandl: [app] (a store's record) as a real locker entry whose pbw the host already downloaded to [pbwPath],
+     * cached under the store's version so the watch's fetch never needs pbwLink. The pbw is the authority on
+     * binaries and appinfo, the store on the rest; an update keeps the entry's local state.
+     * False when [loadOnWatch] and a connected watch didn't sync and launch it within [launchTimeout].
+     */
+    internal suspend fun installStoreApp(
+        app: io.rebble.libpebblecommon.web.LockerEntry,
+        pbwPath: Path,
+        loadOnWatch: Boolean,
+        granted: Map<String, Boolean?> = emptyMap(),
+        launchTimeout: Duration = 40.seconds,
+    ): Boolean {
+        val pbw = PbwApp(pbwPath)
+        require(Uuid.parse(pbw.info.uuid) == Uuid.parse(app.uuid)) { "the download is ${pbw.info.uuid}, not ${app.uuid}" }
+        val version = requireNotNull(app.version) { "no version" }
+        val id = Uuid.parse(app.uuid)
+        val existing = lockerEntryDao.getEntry(id)
+        val type = AppType.fromString(app.type) ?: AppType.Watchface
+        val fromPbw = pbw.toLockerEntry(clock.now(), 0)
+        val store = app.asEntity(existing?.orderIndex ?: orderIndexForInsert(type))
+        val storePlatforms = store.platforms.associateBy { it.name }
+        val entry = store.copy(
+            platforms = fromPbw.platforms.map { platform ->
+                storePlatforms[platform.name]?.let {
+                    platform.copy(
+                        screenshotImageUrl = it.screenshotImageUrl,
+                        listImageUrl = it.listImageUrl,
+                        listImageTintable = it.listImageTintable,
+                        iconImageUrl = it.iconImageUrl,
+                        description = it.description,
+                    )
+                } ?: platform
+            },
+            manifestVersion = fromPbw.manifestVersion,
+            pluginManifest = fromPbw.pluginManifest,
+            configPage = fromPbw.configPage,
+            configurable = store.configurable || fromPbw.configurable,
+            capabilities = (store.capabilities.orEmpty() + fromPbw.capabilities.orEmpty()).distinct(),
+            active = existing?.active ?: false,
+            grantedPermissions = existing?.grantedPermissions,
+            watchPermissions = existing?.watchPermissions ?: 0,
+            hiddenInLauncher = existing?.hiddenInLauncher ?: false,
+        )
+        pbw.source().buffered().use { lockerPBWCache.replacePBWFileForApp(id, version, it) }
+        val tasks = if (loadOnWatch && type != AppType.Plugin) {
+            watchManager.watches.first().filterIsInstance<ConnectedPebbleDevice>().map {
+                libPebbleCoroutineScope.async {
+                    if (lockerEntryDao.existsOnWatch(it.identifier.asString, id).drop(1).first()) {
+                        logger.d { "App synced, launching" }
+                        it.launchApp(id)
+                    }
+                }
+            }
+        } else {
+            null
+        }
+        lockerEntryDao.insertOrReplaceAndOrder(entry, config.value.lockerSyncLimitV2)
+        permissions.recordRequested(id, pbw.requestedPermissions(companionsOf = entry))
+        permissions.setDecisions(id, granted)
+        val launched = try {
+            withTimeout(launchTimeout) {
+                tasks?.awaitAll()
+                true
+            }
+        } catch (e: TimeoutCancellationException) {
+            tasks?.forEach { it.cancel() }
+            logger.w { "Timeout while waiting for app to sync+launch on watches" }
+            false
+        }
+        // The pbw just placed is never the one a full cache evicts: the watch may not have fetched it yet (an
+        // update doesn't wait for it), and a gated store can't always download it again.
+        lockerPBWCache.cleanupCache(lockerEntryDao.getAllBasicInfo().filter { it.id != id })
+        return launched
+    }
+    // ---- stoandl: store installs (end) ----
+
     private suspend fun performCacheCleanup() {
         val entries = lockerEntryDao.getAllBasicInfo()
         lockerPBWCache.cleanupCache(entries)
@@ -875,22 +959,55 @@ internal fun io.rebble.libpebblecommon.web.LockerEntry.asEntity(orderIndex: Int)
 public expect fun getLockerPBWCacheDirectory(context: AppContext): Path
 internal expect fun getLockerPBWCacheLegacyDirectory(context: AppContext): Path?
 
+/** stoandl: [WatchConfig.pbwDownloadHosts]'s rule for one URL (the first request or a redirect hop). */
+internal fun pbwDownloadAllowed(url: String, hosts: List<String>?): Boolean {
+    if (hosts == null) return true
+    val parsed = runCatching { Url(url) }.getOrNull() ?: return false
+    return parsed.protocol == URLProtocol.HTTPS && parsed.port == URLProtocol.HTTPS.defaultPort &&
+        parsed.encodedUser.isNullOrEmpty() && hosts.any { it.equals(parsed.host, ignoreCase = true) }
+}
+
 internal class StaticLockerPBWCache(
     context: AppContext,
     private val httpClient: HttpClient,
     private val errorTracker: ErrorTracker,
+    private val config: WatchConfigFlow, // stoandl: the pbw download gate
 ) : LockerPBWCache(context) {
     private val logger = Logger.withTag("StaticLockerPBWCache")
+    private val noRedirectClient by lazy { httpClient.config { followRedirects = false } } // stoandl
 
     override suspend fun handleCacheMiss(appId: Uuid, version: String, locker: Locker): Path? {
         logger.d { "handleCacheMiss: $appId" }
         val pbwPath = pathForApp(appId, version)
         val pbwUrl = locker.getApp(appId)?.appstoreData?.pbwLink ?: return null
+        // stoandl: the host's pbw download gate (WatchConfig.pbwDownloadHosts)
+        val hosts = config.value.pbwDownloadHosts
+        if (!pbwDownloadAllowed(pbwUrl, hosts)) {
+            logger.i {
+                "Not downloading the pbw of $appId: " +
+                    if (hosts.isNullOrEmpty()) "pbw downloads are off" else "${pbwUrl.substringBefore('?')} isn't allowed"
+            }
+            return null
+        }
         return try {
             withTimeout(20.seconds) {
                 logger.d { "get: $pbwUrl" }
                 val response = try {
-                    httpClient.get(pbwUrl)
+                    if (hosts == null) {
+                        httpClient.get(pbwUrl)
+                    } else {
+                        // stoandl: every redirect hop through the gate too
+                        noRedirectClient.requestCheckingRedirects(pbwUrl, HttpMethod.Get, emptyMap(), { url, _ ->
+                            if (pbwDownloadAllowed(url, hosts)) PluginNetworkVerdict.Allowed
+                            else PluginNetworkVerdict.Denied("${url.substringBefore('?')} isn't allowed")
+                        }) {}.also {
+                            // An https→http hop comes back unfollowed.
+                            if (it.status.value in 300..399) throw RedirectDeniedException("a redirect to ${it.headers[HttpHeaders.Location]?.substringBefore('?')}")
+                        }
+                    }
+                } catch (e: RedirectDeniedException) {
+                    logger.w { "Not downloading the pbw of $appId: ${e.message}" }
+                    return@withTimeout null
                 } catch (e: IOException) {
                     logger.w(e) { "Error fetching pbw: ${e.message}" }
                     errorTracker.reportError(UserFacingError.FailedToDownloadPbw("Error fetching pbw: ${e.message}"))
@@ -901,18 +1018,48 @@ internal class StaticLockerPBWCache(
                     errorTracker.reportError(UserFacingError.FailedToDownloadPbw("Error fetching pbw: ${response.status.description}"))
                     return@withTimeout null
                 }
-                SystemFileSystem.sink(pbwPath).use { sink ->
-                    response.bodyAsChannel().readRemaining().transferTo(sink)
+                if (hosts != null) {
+                    // stoandl: a gated download is at most STORE_PBW_MAX_BYTES and must be the app asked for
+                    if (!storePbwFetched(response, pbwPath, appId)) return@withTimeout null
+                } else {
+                    SystemFileSystem.sink(pbwPath).use { sink ->
+                        response.bodyAsChannel().readRemaining().transferTo(sink)
+                    }
                 }
                 logger.d { "Successfully fetched pbw to: $pbwPath" }
                 pbwPath
             }
         } catch (_: TimeoutCancellationException) {
             logger.w { "Timeout fetching pbw" }
+            if (hosts != null) SystemFileSystem.delete(pbwPath, mustExist = false) // stoandl: no partial pbw left cached
             null
         }
     }
+
+    /** stoandl: [response]'s body to [pbwPath], refused (and nothing left there) past [STORE_PBW_MAX_BYTES] or
+     *  when it isn't a pbw of [appId]. */
+    private suspend fun storePbwFetched(response: io.ktor.client.statement.HttpResponse, pbwPath: Path, appId: Uuid): Boolean {
+        val declared = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if (declared != null && declared > STORE_PBW_MAX_BYTES) {
+            logger.w { "Not keeping the pbw of $appId: $declared bytes, over $STORE_PBW_MAX_BYTES" }
+            return false
+        }
+        val written = SystemFileSystem.sink(pbwPath).use { sink ->
+            response.bodyAsChannel().readRemaining(STORE_PBW_MAX_BYTES + 1).transferTo(sink)
+        }
+        val uuid = if (written > STORE_PBW_MAX_BYTES) null else runCatching { Uuid.parse(PbwApp(pbwPath).info.uuid) }.getOrNull()
+        if (uuid == appId) return true
+        logger.w {
+            "Not keeping the pbw of $appId: " +
+                if (written > STORE_PBW_MAX_BYTES) "over $STORE_PBW_MAX_BYTES bytes" else "it is ${uuid ?: "not a pbw"}"
+        }
+        SystemFileSystem.delete(pbwPath, mustExist = false)
+        return false
+    }
 }
+
+/** stoandl: the largest pbw a gated download ([WatchConfig.pbwDownloadHosts]) keeps (stoandl's own cap too). */
+internal const val STORE_PBW_MAX_BYTES: Long = 16L * 1024 * 1024
 
 internal abstract class LockerPBWCache(private val context: AppContext) {
     private val cacheDir = getLockerPBWCacheDirectory(context)
