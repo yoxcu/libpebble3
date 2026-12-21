@@ -88,6 +88,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTime
 import kotlin.uuid.Uuid
@@ -899,6 +900,7 @@ internal val NoUsage: DataUsageRecorder = DataUsageRecorder { _, _, _, _, _ -> }
 internal object NoAnalytics : LibPebbleAnalytics {
     override fun logEvent(name: String, parameters: Map<String, String>) {}
     override fun incrementHeartbeatCounter(name: String) {}
+    override fun recordHeartbeatDuration(name: String, duration: Duration) {}
 }
 
 internal fun testAppInfo(uuid: Uuid) = PbwAppInfo(

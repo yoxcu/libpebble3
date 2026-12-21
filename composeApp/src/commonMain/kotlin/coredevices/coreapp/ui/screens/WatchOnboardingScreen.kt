@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyRow
@@ -19,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.RemoveCircle
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Sms
@@ -26,6 +28,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -60,6 +63,7 @@ import coredevices.pebble.services.PebbleWebServices
 import coredevices.pebble.services.StoreOnboarding
 import coredevices.pebble.ui.CommonAppType
 import coredevices.pebble.ui.ChatSetupDialog
+import coredevices.pebble.ui.needsShortcutSetup
 import coredevices.pebble.ui.setHasSeenChatSetup
 import coredevices.pebble.ui.LanguageDialog
 import coredevices.pebble.ui.NativeLockerAddUtil
@@ -94,7 +98,6 @@ import coredevices.ui.PebbleElevatedButton
 import io.rebble.libpebblecommon.connection.ConnectedPebbleDevice
 import io.rebble.libpebblecommon.connection.ConnectedPebbleDeviceInRecovery
 import io.rebble.libpebblecommon.connection.FirmwareUpdateCheckResult
-import io.rebble.libpebblecommon.chat.ChatAvailability
 import io.rebble.libpebblecommon.connection.LibPebble
 import io.rebble.libpebblecommon.connection.endpointmanager.FirmwareUpdateTrigger
 import io.rebble.libpebblecommon.connection.endpointmanager.FirmwareUpdater
@@ -333,7 +336,7 @@ fun WatchOnboardingScreen(
 
                         SectionDivider()
 
-                        if (platform == Platform.IOS && chatAvailability == ChatAvailability.NeedsShortcut) {
+                        if (platform == Platform.IOS && chatAvailability.needsShortcutSetup) {
                             LaunchedEffect(Unit) { appSettings.setHasSeenChatSetup(true) }
                             SectionText(stringResource(Res.string.watch_onboarding_messaging))
                             Spacer(modifier = Modifier.height(15.dp))
@@ -395,6 +398,13 @@ fun WatchOnboardingScreen(
                             primaryColor = true,
                         )
                     }
+                }
+                if (scrollState.value == 0 && scrollState.canScrollForward) {
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp).size(40.dp),
+                    )
                 }
             }
         }
@@ -543,9 +553,11 @@ fun OnboardingAppCarousel(
                             }
                         }
                         review?.let { pending ->
-                            InstallReviewDialog(pending) { granted ->
-                                review = null
-                                if (granted != null) add(granted) else added = false
+                            AppTheme {
+                                InstallReviewDialog(pending) { granted ->
+                                    review = null
+                                    if (granted != null) add(granted) else added = false
+                                }
                             }
                         }
                         PebbleElevatedButton(

@@ -51,6 +51,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Instant
 import kotlinx.io.files.Path
 import org.junit.Assert.assertEquals
@@ -309,6 +310,9 @@ internal class WatchManagerJvmTest {
             }
 
             override fun incrementHeartbeatCounter(name: String) {
+            }
+
+            override fun recordHeartbeatDuration(name: String, duration: Duration) {
             }
         }
         val blobDbManager = object : BlobDbDatabaseManager {

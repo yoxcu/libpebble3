@@ -3,6 +3,9 @@ package io.rebble.libpebblecommon.chat
 import io.rebble.libpebblecommon.database.entity.ChatContact
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
 /** Sending text messages to favourite contacts: from the watch's Chat app, and from the phone app. */
@@ -43,12 +46,31 @@ public enum class ChatAvailability {
 
     /** iOS: the shortcut hasn't passed a test. */
     NeedsShortcut,
+
+    /** iOS: an older version of the shortcut is installed, which has to be deleted before installing the current one. */
+    NeedsShortcutUpdate,
     Ready,
 }
 
 public data class ChatPhoneNumber(val number: String, val label: String?)
 
-public data class ChatShortcutTask(val id: String, val op: String, val number: String, val text: String) {
+/**
+ * A read finds the [conversationLimit] latest conversations active within [conversationWindow] (whole days), and
+ * the [messageLimit] latest messages from before [messagesBefore] (if set) whose body contains [bodyFilter] (if set),
+ * each with its conversation's recipients if [withRecipients].
+ */
+public data class ChatShortcutTask(
+    val id: String,
+    val op: String,
+    val number: String,
+    val text: String,
+    val bodyFilter: String = "",
+    val conversationWindow: Duration = 7.days,
+    val conversationLimit: Int = 10,
+    val messageLimit: Int = 50,
+    val messagesBefore: Instant? = null,
+    val withRecipients: Boolean = false,
+) {
     public companion object {
         public const val OP_PING: String = "ping"
         public const val OP_SEND: String = "send"
@@ -66,8 +88,11 @@ internal interface ChatPlatform {
     suspend fun starredContacts(): List<Pair<String, String>>? = emptyList()
     suspend fun testShortcut(): Boolean = false
 
-    /** Recent Messages conversations and messages, where replying to Messages notifications is supported. */
-    suspend fun readMessages(): ShortcutResult? = null
+    /**
+     * Recent Messages messages with their conversations' recipients, where replying to Messages notifications is
+     * supported. Only messages containing [bodyFilter], if set, and the [limit] latest before [before], if set.
+     */
+    suspend fun readMessages(bodyFilter: String = "", before: Instant? = null, limit: Int? = null): ShortcutResult? = null
     fun takeShortcutTask(): ChatShortcutTask? = null
     fun reportShortcutResult(taskId: String, result: ShortcutResult) {}
 }
