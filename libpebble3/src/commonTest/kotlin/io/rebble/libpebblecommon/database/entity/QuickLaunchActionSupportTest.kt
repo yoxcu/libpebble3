@@ -77,6 +77,19 @@ class QuickLaunchActionSupportTest {
         assertNull(ql.value(params(WatchType.DIORITE, "v4.37.1")))
     }
 
+    /** Fork (stoandl): "Nothing" is a system app from fw 4.38.0 on, on every board; it is no launchable shortcut. */
+    @Test
+    fun nothingNeeds438OnAnyWatch() {
+        val nothing = SystemAppIDs.QUICK_LAUNCH_NOTHING_UUID
+        assertEquals(Uuid.parse("de6da17f-1a10-4725-adbb-1efc22e43f04"), nothing)
+        assertEquals(false, nothing in SystemAppIDs.SYSTEM_SHORTCUTS)
+        val ql = item(QuicklaunchWatchPref.QlUp, true, nothing)
+        WatchType.entries.forEach { type ->
+            assertNotNull(ql.value(params(type, "v4.38.0")), "$type on 4.38.0")
+            assertNull(ql.value(params(type, "v4.37.1")), "$type on 4.37.1")
+        }
+    }
+
     @Test
     fun otherActionsAndAppsGoEverywhere() {
         assertNull(QuickLaunchActionSupport.of(SystemAppIDs.QUIET_TIME_TOGGLE_UUID))
