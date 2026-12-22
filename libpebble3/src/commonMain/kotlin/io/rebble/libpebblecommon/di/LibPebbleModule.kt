@@ -100,6 +100,7 @@ import io.rebble.libpebblecommon.connection.endpointmanager.blobdb.RealTimeProvi
 import io.rebble.libpebblecommon.connection.endpointmanager.blobdb.TimeProvider
 import io.rebble.libpebblecommon.connection.endpointmanager.musiccontrol.MusicControlManager
 import io.rebble.libpebblecommon.connection.endpointmanager.phonecontrol.PhoneControlManager
+import io.rebble.libpebblecommon.connection.endpointmanager.phonecontrol.WatchCallScreen
 import io.rebble.libpebblecommon.connection.endpointmanager.putbytes.PutBytesSession
 import io.rebble.libpebblecommon.connection.endpointmanager.timeline.ActionOverrides
 import io.rebble.libpebblecommon.connection.endpointmanager.timeline.TimelineActionManager
@@ -541,6 +542,8 @@ internal fun initKoin(
                 singleOf(::Datalogging)
                 // Fork (stoandl): process-wide link activity for hosts that suspend (see WatchLinkActivity).
                 singleOf(::WatchLinkActivity)
+                // Fork (stoandl): which call the watch really has (see WatchCallScreen).
+                singleOf(::WatchCallScreen)
                 // Fork (stoandl): notification catch-up after a disconnect (see NotificationCatchUp).
                 singleOf(::NotificationCatchUp)
                 singleOf(::Health)

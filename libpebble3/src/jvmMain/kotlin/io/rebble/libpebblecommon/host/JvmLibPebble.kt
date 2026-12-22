@@ -9,6 +9,7 @@ import io.rebble.libpebblecommon.connection.WatchConnector
 import io.rebble.libpebblecommon.connection.WatchLinkActivity
 import io.rebble.libpebblecommon.connection.bt.ble.transport.impl.configureKableCentral
 import io.rebble.libpebblecommon.connection.endpointmanager.PendingFirmwareInstalls
+import io.rebble.libpebblecommon.connection.endpointmanager.phonecontrol.WatchCallScreen
 import io.rebble.libpebblecommon.database.dao.HealthSettingsEntryRealDao
 import io.rebble.libpebblecommon.database.dao.LockerAppPermissionDao
 import io.rebble.libpebblecommon.database.dao.NotificationAppRealDao
@@ -76,6 +77,8 @@ internal class JvmLibPebble(private val koin: Koin, val libPebble: LibPebble) {
     val vibePatterns: VibePatternDao by lazy { koin.get() }
     /** FirmwareControl: the installs a disconnection interrupted. */
     val pendingFirmwareInstalls: PendingFirmwareInstalls by lazy { koin.get() }
+    /** CallArbiter: whether a call reached the watch. */
+    val callScreen: WatchCallScreen by lazy { koin.get() }
 
     private val pluginRegistry: PluginRegistry by lazy { koin.get() }
     private val locker: Locker by lazy { koin.get() }

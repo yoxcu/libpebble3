@@ -25,15 +25,21 @@ internal class PhoneControlManager(
     private val watchPrefs: WatchPrefs,
     private val libPebbleConfigFlow: LibPebbleConfigFlow,
     private val systemCallFilter: SystemCallFilter,
+    private val callScreen: WatchCallScreen, // stoandl
 ) {
     companion object {
         private val logger = Logger.withTag(PhoneControlManager::class.simpleName!!)
     }
     private var lastCookie: UInt? = null
     fun init(capabilities: Set<ProtocolCapsFlag>) {
-        phoneControlService.callActions.onEach {
+        phoneControlService.callActions.onEach { (action, cookie) ->
             val call = libPebble.currentCall.value
-            when (it) {
+            // stoandl: pressed for a call that has just ended, while the next one is on its way to the watch.
+            if (call != null && call.cookie != cookie) {
+                logger.i { "Ignoring the watch's $action: its call is over, another one is current" }
+                return@onEach
+            }
+            when (action) {
                 CallAction.Answer -> if (call is Call.AnswerableCall) {
                     call.answerCall()
                 } else {
@@ -54,6 +60,7 @@ internal class PhoneControlManager(
             lastCookie?.let { old ->
                 if (it != null && it.cookie != old) {
                     phoneControlService.send(PhoneControl.End(cookie = old))
+                    callScreen.ended(old)
                     lastCookie = null
                 }
             }
@@ -64,6 +71,7 @@ internal class PhoneControlManager(
                         return@onEach
                     }
                     lastCookie = it.cookie
+                    callScreen.rings(it.cookie)
                     phoneControlService.send(PhoneControl.IncomingCall(
                         cookie = it.cookie,
                         callerNumber = it.contactNumber.take(31),
@@ -78,11 +86,15 @@ internal class PhoneControlManager(
                 null -> {
                     lastCookie?.let { cookie ->
                         phoneControlService.send(PhoneControl.End(cookie = cookie))
+                        callScreen.ended(cookie)
                         lastCookie = null
                     }
                 }
             }
-        }.launchIn(watchScope)
+        }.launchIn(watchScope).invokeOnCompletion {
+            // stoandl: the watch ends its call with the connection.
+            lastCookie?.let(callScreen::ended)
+        }
     }
 
     private suspend fun blockedByPhoneDnd(call: Call.RingingCall, capabilities: Set<ProtocolCapsFlag>): Boolean {
