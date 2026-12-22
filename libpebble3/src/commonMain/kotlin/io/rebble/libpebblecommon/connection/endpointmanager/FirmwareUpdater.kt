@@ -22,12 +22,15 @@ import io.rebble.libpebblecommon.util.crc32
 import io.rebble.libpebblecommon.web.FirmwareDownloader
 import io.rebble.libpebblecommon.web.FirmwareUpdateManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,6 +43,11 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 private val FIRMWARE_UPDATE_START_TIMEOUT = 15.seconds
+
+// stoandl: how long a failed sideload waits for the disconnection that may have caused it, and how often one
+// install is resumed ([RealFirmwareUpdater.installSideload]).
+private val LINK_LOSS_GRACE = 5.seconds
+internal const val MAX_SIDELOAD_RESUMES = 5
 
 internal sealed class FirmwareUpdateException(message: String, cause: Throwable? = null) :
     Exception(message, cause) {
@@ -145,12 +153,31 @@ internal class PendingFirmwareInstalls {
         DidNotBoot,
     }
 
-    data class Pending(val install: FirmwareInstall, val reason: Reason)
+    // stoandl: [startedFrom] is what the watch ran when a sideload began, [resumes] how often it was resumed. Not a
+    // data class: a retry of the same file is another record, and [pending] would keep the old, equal one.
+    class Pending(
+        val install: FirmwareInstall,
+        val reason: Reason,
+        val startedFrom: FirmwareVersion? = null,
+        val resumes: Int = 0,
+    )
 
     private val pending = MutableStateFlow<Map<PebbleIdentifier, Pending>>(emptyMap())
 
-    fun record(identifier: PebbleIdentifier, install: FirmwareInstall, reason: Reason = Reason.Interrupted): Unit =
-        pending.update { it + (identifier to Pending(install, reason)) }
+    /** stoandl: the host reports an interrupted install from it. */
+    val all: StateFlow<Map<PebbleIdentifier, Pending>> = pending.asStateFlow()
+
+    fun record(
+        identifier: PebbleIdentifier,
+        install: FirmwareInstall,
+        reason: Reason = Reason.Interrupted,
+        startedFrom: FirmwareVersion? = null,
+        resumes: Int = 0,
+    ): Pending = Pending(install, reason, startedFrom, resumes).also { new -> pending.update { it + (identifier to new) } }
+
+    /** stoandl: clears [mine] only while it is still the one recorded, not a retry's. */
+    fun clear(identifier: PebbleIdentifier, mine: Pending): Unit =
+        pending.update { if (it[identifier] === mine) it - identifier else it }
 
     fun clear(identifier: PebbleIdentifier): Unit = pending.update { it - identifier }
 
@@ -254,6 +281,11 @@ internal class RealFirmwareUpdater(
                 return@launch
             }
             logger.i { "Installing ${install.update.version.stringVersion} from PRF" }
+            // stoandl: a sideload resumes on its own terms.
+            if (install.isSideload) {
+                installSideload(route.manifest, install, fwupProps)
+                return@launch
+            }
             pendingInstalls.record(identifier, install)
             beginFirmwareUpdate(route.manifest, install, fwupProps)
         }
@@ -266,8 +298,14 @@ internal class RealFirmwareUpdater(
      */
     private fun maybeAutoResume(runningFwVersion: FirmwareVersion) {
         val fwupProps = props ?: return
-        val interrupted = pendingInstalls.get(identifier)
-            ?.takeIf { it.reason == PendingFirmwareInstalls.Reason.Interrupted }?.install ?: return
+        val pending = pendingInstalls.get(identifier)
+            ?.takeIf { it.reason == PendingFirmwareInstalls.Reason.Interrupted } ?: return
+        val interrupted = pending.install
+        // stoandl: before upstream's rules, which don't fit a sideload (see there).
+        if (interrupted.isSideload) {
+            resumeSideload(pending, fwupProps)
+            return
+        }
         if (!watchConfig.value.autoResumeFirmwareUpdate || !fwupProps.supportsResume) return
         if (runningFwVersion >= interrupted.update.version) {
             logger.d { "Not auto-resuming: watch already running ${runningFwVersion.stringVersion}" }
@@ -285,6 +323,92 @@ internal class RealFirmwareUpdater(
             }
             logger.i { "Auto-resuming interrupted firmware update to ${interrupted.update.version.stringVersion}" }
             startUpdate(interrupted.update, interrupted.trigger, requireResume = true)
+        }
+    }
+
+    /**
+     * Fork (stoandl): what the user (or the host's automatic update) handed over as a file. There is no URL to
+     * fetch it from again, so it never goes through [startUpdate].
+     */
+    private val FirmwareInstall.isSideload: Boolean get() = update.url.isEmpty()
+
+    /**
+     * Fork (stoandl): a direct sideload, recorded as Interrupted while it runs so that a disconnection leaves
+     * something to resume ([resumeSideload]); upstream records only its own downloads. With the link up, a
+     * failure is final: the record goes, so nothing is flashed later that was reported as failed. The caller
+     * holds the start mutex's WaitingToStart.
+     */
+    private suspend fun installSideload(
+        manifest: PbzManifestWrapper,
+        install: FirmwareInstall,
+        fwupProps: FwupProperties,
+        startedFrom: FirmwareVersion = fwupProps.runningFwVersion,
+        resumes: Int = 0,
+    ) {
+        val mine = pendingInstalls.record(identifier, install, startedFrom = startedFrom, resumes = resumes)
+        var timedOut = false
+        try {
+            beginFirmwareUpdate(manifest, install, fwupProps)
+        } catch (e: CancellationException) {
+            // Our scope is gone: the watch disconnected, the record stays. Else it is PutBytesService's
+            // withTimeout: no ack from a watch that is still connected.
+            if (!currentCoroutineContext().isActive) throw e
+            timedOut = true
+        }
+        val ended = _firmwareUpdateState.value
+        if (ended !is FirmwareUpdateStatus.NotInProgress) return
+        // A dying link can show as an ordinary failure first; its disconnection then cancels us here.
+        delay(LINK_LOSS_GRACE)
+        if (timedOut) {
+            _firmwareUpdateState.compareAndSet(ended, FirmwareUpdateStatus.NotInProgress.Idle(
+                IllegalStateException("The watch stopped answering during the install"), install.trigger))
+        }
+        pendingInstalls.clear(identifier, mine)
+    }
+
+    /**
+     * Fork (stoandl): goes on with the sideload a disconnection interrupted: the same file and build, at most
+     * [MAX_SIDELOAD_RESUMES] times, and only on a watch that still runs what it ran when the install began, or
+     * sits in recovery. Every other case ends the install, with a failure unless the watch already runs it. Not
+     * upstream's rules: `running >= target` would drop a downgrade or a reflash, and giving up without a
+     * resumable offset would drop a loss during the resources (the watch can't report a complete firmware
+     * object); such an install starts over instead. An automatic update stays recorded for the host, which
+     * retries it by its own rules (its window).
+     */
+    private fun resumeSideload(pending: PendingFirmwareInstalls.Pending, fwupProps: FwupProperties) {
+        val install = pending.install
+        val startedFrom = pending.startedFrom
+        val running = fwupProps.runningFwVersion
+        val target = install.update.version
+        fun fail(message: String) {
+            logger.i { "Not resuming the install of ${target.stringVersion}: $message" }
+            pendingInstalls.clear(identifier, pending)
+            _firmwareUpdateState.value =
+                FirmwareUpdateStatus.NotInProgress.Idle(IllegalStateException(message), install.trigger)
+        }
+        val sameAsBefore = startedFrom != null && !startedFrom.isRecovery && running.isSameBuildAs(startedFrom)
+        when {
+            !running.isRecovery && running.isSameBuildAs(target) && !sameAsBefore -> {
+                logger.i { "The interrupted install of ${target.stringVersion} had finished" }
+                pendingInstalls.clear(identifier, pending)
+            }
+            install.trigger == FirmwareUpdateTrigger.AutoUpdate -> Unit
+            !watchConfig.value.autoResumeFirmwareUpdate || !fwupProps.supportsResume ->
+                fail("The watch disconnected during the install; start it again")
+            !running.isRecovery && !sameAsBefore ->
+                fail("The watch restarted on ${running.stringVersion} before the install finished; start it again")
+            pending.resumes >= MAX_SIDELOAD_RESUMES ->
+                fail("The watch kept disconnecting during the install; start it again")
+            else -> connectionCoroutineScope.launch {
+                if (!tryStartUpdateMutex(install.update, install.trigger)) return@launch
+                val manifest = (routeFor(PbzFirmware(install.path), fwupProps) as? InstallRoute.Direct)?.manifest
+                if (manifest?.manifest?.asFirmwareVersion()?.isFromSameBundleAs(target) != true) {
+                    fail("The firmware file is gone or changed; start the install again")
+                    return@launch
+                }
+                logger.i { "Resuming the interrupted install of ${target.stringVersion} (${pending.resumes + 1}/$MAX_SIDELOAD_RESUMES)" }
+                installSideload(manifest, install, fwupProps, startedFrom ?: running, pending.resumes + 1)
+            }
         }
     }
 
@@ -521,7 +645,9 @@ internal class RealFirmwareUpdater(
         fwupProps: FwupProperties,
         requireResume: Boolean = false,
     ) = when (route) {
-        is InstallRoute.Direct -> beginFirmwareUpdate(route.manifest, install, fwupProps, requireResume)
+        is InstallRoute.Direct ->
+            if (install.isSideload) installSideload(route.manifest, install, fwupProps) // stoandl: so it can resume
+            else beginFirmwareUpdate(route.manifest, install, fwupProps, requireResume)
         is InstallRoute.ViaPrf -> rebootIntoPrfToInstall(install)
     }
 
@@ -739,6 +865,13 @@ internal fun validatedResumeOffset(
 
 private fun FirmwareVersion.sameVersionNumberAs(other: FirmwareVersion): Boolean =
     major == other.major && minor == other.minor && patch == other.patch
+
+/**
+ * stoandl: the build [other] was read from, so not a rebuild under the same tag. Recovery installs a bundle's slot-0
+ * build, whatever slot the install began with: there only the tag can match.
+ */
+private fun FirmwareVersion.isFromSameBundleAs(other: FirmwareVersion): Boolean =
+    isSameBuildAs(other) && (timestamp == other.timestamp || isSlot0 != other.isSlot0)
 
 internal fun PbzManifest.asFirmwareVersion(): FirmwareVersion? {
     val versionTag = firmware.versionTag

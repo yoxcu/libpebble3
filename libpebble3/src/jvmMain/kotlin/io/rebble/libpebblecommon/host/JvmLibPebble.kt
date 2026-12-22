@@ -8,6 +8,7 @@ import io.rebble.libpebblecommon.connection.LibPebble
 import io.rebble.libpebblecommon.connection.WatchConnector
 import io.rebble.libpebblecommon.connection.WatchLinkActivity
 import io.rebble.libpebblecommon.connection.bt.ble.transport.impl.configureKableCentral
+import io.rebble.libpebblecommon.connection.endpointmanager.PendingFirmwareInstalls
 import io.rebble.libpebblecommon.database.dao.HealthSettingsEntryRealDao
 import io.rebble.libpebblecommon.database.dao.LockerAppPermissionDao
 import io.rebble.libpebblecommon.database.dao.NotificationAppRealDao
@@ -73,6 +74,8 @@ internal class JvmLibPebble(private val koin: Koin, val libPebble: LibPebble) {
     /** DatalogStore. */
     val datalogging: Datalogging by lazy { koin.get() }
     val vibePatterns: VibePatternDao by lazy { koin.get() }
+    /** FirmwareControl: the installs a disconnection interrupted. */
+    val pendingFirmwareInstalls: PendingFirmwareInstalls by lazy { koin.get() }
 
     private val pluginRegistry: PluginRegistry by lazy { koin.get() }
     private val locker: Locker by lazy { koin.get() }
