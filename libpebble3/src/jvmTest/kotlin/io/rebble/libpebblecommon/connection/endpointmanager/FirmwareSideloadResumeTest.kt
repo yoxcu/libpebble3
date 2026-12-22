@@ -303,9 +303,49 @@ class FirmwareSideloadResumeTest {
         advanceTimeBy(1.minutes)
         assertTrue(link.starts.isEmpty())
         assertEquals(FirmwareUpdateStatus.NotInProgress.Idle(), link.state)
-        assertEquals(PendingFirmwareInstalls.Reason.Interrupted, pending.get(identifier)?.reason)
+        // Still recorded, but no longer as interrupted: the next disconnection is only a disconnection.
+        assertEquals(PendingFirmwareInstalls.Reason.Postponed, pending.get(identifier)?.reason)
         link.drop()
+        val next = Link(this, version(OLD))
+        assertTrue(next.starts.isEmpty())
+        assertEquals(PendingFirmwareInstalls.Reason.Postponed, pending.get(identifier)?.reason)
+        // The host starts it again: from there it is an install like the first.
+        next.updater.sideloadFirmware(Path(pbz.absolutePath), FirmwareUpdateTrigger.AutoUpdate)
+        runCurrent()
+        assertFinished(next)
+    }
+
+    @Test
+    fun anAutomaticInstallThatHadFinishedIsDone() = linkTest {
+        interrupt(trigger = FirmwareUpdateTrigger.AutoUpdate)
         assertEnded(Link(this, version(TARGET)), failure = null)
+    }
+
+    @Test
+    fun anAutomaticInstallCutOffInRecoveryGoesOn() = linkTest {
+        // The host installs nothing on a watch in recovery, so it would stay there.
+        val prf = version("v4.47.0", recovery = true)
+        interrupt(running = prf, acks = 0, trigger = FirmwareUpdateTrigger.AutoUpdate)
+        repeat(MAX_SIDELOAD_RESUMES - 1) { n ->
+            val link = Link(this, prf, acks = 0)
+            assertEquals("resume ${n + 1}", 1, link.starts.size)
+            link.drop()
+            runCurrent()
+        }
+        val last = Link(this, prf)
+        assertFinished(last)
+        assertEquals(FirmwareUpdateTrigger.AutoUpdate, last.state.trigger)
+    }
+
+    @Test
+    fun anAutomaticInstallInRecoveryGivesUpToo() = linkTest {
+        val prf = version("v4.47.0", recovery = true)
+        interrupt(running = prf, acks = 0, trigger = FirmwareUpdateTrigger.AutoUpdate)
+        repeat(MAX_SIDELOAD_RESUMES) {
+            Link(this, prf, acks = 0).drop()
+            runCurrent()
+        }
+        assertEnded(Link(this, prf), "kept disconnecting")
     }
 
     @Test

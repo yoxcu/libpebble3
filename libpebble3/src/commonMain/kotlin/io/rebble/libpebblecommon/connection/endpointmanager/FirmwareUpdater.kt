@@ -151,6 +151,9 @@ internal class PendingFirmwareInstalls {
 
         /** Installed directly, but the watch kept booting its previous build: not tried directly again. */
         DidNotBoot,
+
+        /** stoandl: an interrupted automatic sideload whose watch is back: the host starts it again, or not. */
+        Postponed,
     }
 
     // stoandl: [startedFrom] is what the watch ran when a sideload began, [resumes] how often it was resumed. Not a
@@ -254,7 +257,8 @@ internal class RealFirmwareUpdater(
                     pendingInstalls.clear(identifier)
                 }
             }
-            PendingFirmwareInstalls.Reason.Interrupted, PendingFirmwareInstalls.Reason.DidNotBoot, null -> Unit
+            PendingFirmwareInstalls.Reason.Interrupted, PendingFirmwareInstalls.Reason.DidNotBoot,
+            PendingFirmwareInstalls.Reason.Postponed, null -> Unit
         }
         return false
     }
@@ -372,8 +376,9 @@ internal class RealFirmwareUpdater(
      * sits in recovery. Every other case ends the install, with a failure unless the watch already runs it. Not
      * upstream's rules: `running >= target` would drop a downgrade or a reflash, and giving up without a
      * resumable offset would drop a loss during the resources (the watch can't report a complete firmware
-     * object); such an install starts over instead. An automatic update stays recorded for the host, which
-     * retries it by its own rules (its window).
+     * object); such an install starts over instead. An automatic update stays recorded for the host, as
+     * [PendingFirmwareInstalls.Reason.Postponed]: it retries it by its own rules (its window). Not in recovery,
+     * where the watch is no use until the install is done and the host installs nothing by itself.
      */
     private fun resumeSideload(pending: PendingFirmwareInstalls.Pending, fwupProps: FwupProperties) {
         val install = pending.install
@@ -392,7 +397,8 @@ internal class RealFirmwareUpdater(
                 logger.i { "The interrupted install of ${target.stringVersion} had finished" }
                 pendingInstalls.clear(identifier, pending)
             }
-            install.trigger == FirmwareUpdateTrigger.AutoUpdate -> Unit
+            install.trigger == FirmwareUpdateTrigger.AutoUpdate && !running.isRecovery ->
+                pendingInstalls.record(identifier, install, PendingFirmwareInstalls.Reason.Postponed)
             !watchConfig.value.autoResumeFirmwareUpdate || !fwupProps.supportsResume ->
                 fail("The watch disconnected during the install; start it again")
             !running.isRecovery && !sameAsBefore ->
