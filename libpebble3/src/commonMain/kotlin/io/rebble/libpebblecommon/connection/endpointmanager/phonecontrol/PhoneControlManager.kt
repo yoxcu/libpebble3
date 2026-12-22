@@ -41,13 +41,22 @@ internal class PhoneControlManager(
                 }
                 CallAction.Hangup -> if (call is Call.EndableCall) {
                     call.endCall()
-                    libPebble.currentCall.value = null
+                    // stoandl: only this call; endCall() may already have put the next one in its place.
+                    libPebble.currentCall.compareAndSet(call, null)
                 } else {
                     logger.e { "Watch requested hangup call on unendable call type ${call?.let { it::class.simpleName }}" }
                 }
             }
         }.launchIn(watchScope)
         libPebble.currentCall.onEach {
+            // stoandl: one call can follow another without a null between (a StateFlow may skip it, too), and the
+            // watch ignores an incoming call until the last one's End.
+            lastCookie?.let { old ->
+                if (it != null && it.cookie != old) {
+                    phoneControlService.send(PhoneControl.End(cookie = old))
+                    lastCookie = null
+                }
+            }
             when (it) {
                 is Call.RingingCall -> {
                     if (blockedByPhoneDnd(it, capabilities)) {
