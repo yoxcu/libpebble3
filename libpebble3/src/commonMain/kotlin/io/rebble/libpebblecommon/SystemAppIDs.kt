@@ -28,6 +28,8 @@ public object SystemAppIDs {
     public val AIRPLANE_MODE_UUID: Uuid = Uuid.parse("88c28c12-7f81-42db-aaa6-14ccef6f27e5")
     public val TOUCH_TOGGLE_UUID: Uuid = Uuid.parse("5cc5a4e8-150d-4ec3-9afc-965e3fdec3c3")
     public val CLEAR_NOTIFICATIONS_UUID: Uuid = Uuid.parse("d9c0d758-54bd-45b1-99ac-2a3a889350c9")
+    // stoandl: the Quick Launch "Nothing" action (fw 4.38.0, system app -101). Not in SYSTEM_SHORTCUTS: those are launchable.
+    internal val QUICK_LAUNCH_NOTHING_UUID: Uuid = Uuid.parse("de6da17f-1a10-4725-adbb-1efc22e43f04")
 
     /** Launchable system apps/shortcuts that aren't locker entries. */
     public val SYSTEM_SHORTCUTS: Map<Uuid, String> = mapOf(
